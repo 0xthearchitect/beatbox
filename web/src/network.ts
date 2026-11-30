@@ -398,8 +398,8 @@ export function cutBy(name: string, source: string, rules: readonly NameRule[], 
  */
 export interface Goal { from: string; to: string; service: string; reach: boolean; name?: string }
 
-/** Why a goal is not met: still blocked, still open, the name leads elsewhere, or a machine is gone. */
-export type MissWhy = 'blocked' | 'open' | 'name' | 'gone';
+/** Why a goal is not met: still blocked, the answer doesn't come back, still open, the name leads elsewhere, or a machine is gone. */
+export type MissWhy = 'blocked' | 'oneway' | 'open' | 'name' | 'gone';
 
 /** The first goal not met yet, checked the way "Would it get through?" checks; `null` when all are. */
 export function missed(goals: readonly Goal[], rules: readonly Rule[], defaultAllow: boolean, here: Here,
@@ -417,6 +417,27 @@ export function missed(goals: readonly Goal[], rules: readonly Rule[], defaultAl
     }
     const verdict = decide(rules, { source, destination: target, protocol: what.protocol, port: what.port, icmpType: 8 }, defaultAllow, here);
     if (verdict.allowed !== goal.reach) return { goal, why: goal.reach ? 'blocked' : 'open' };
+  }
+  return null;
+}
+
+/** What the engine said when it sent a goal's packets (`network.try`); `null` when a machine is gone. */
+export type Tried = { there: boolean; back: boolean } | null;
+
+/**
+ * The first goal not met, checked by sending the packets (`ask`) instead of
+ * reading the rules: the only way to see an answer that comes back by
+ * another router. `null` when all are met.
+ */
+export async function missedTried(goals: readonly Goal[], ask: (goal: Goal, protocol: string, port: number) => Promise<Tried>):
+  Promise<{ goal: Goal; why: MissWhy } | null> {
+  for (const goal of goals) {
+    const what = SERVICES.find((each) => each.key === goal.service);
+    const tried = what ? await ask(goal, what.protocol, what.port) : null;
+    if (!tried) return { goal, why: 'gone' };
+    const reached = tried.there && tried.back;
+    if (reached === goal.reach) continue;
+    return { goal, why: !goal.reach ? 'open' : tried.there ? 'oneway' : 'blocked' };
   }
   return null;
 }

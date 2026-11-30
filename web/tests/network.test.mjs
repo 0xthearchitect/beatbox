@@ -301,7 +301,7 @@ test('in English, no lab keeps a Portuguese name', () => {
   // A name the English swap leaves alone must read the same in both languages.
   const same = new Set(['pc1', 'pc2', 'web', 'nas', 'intranet', 'DMZ', 'intranet.local', 'site', 'portal.local']);
   const left = [];
-  for (const lab of ['dmz', 'home', 'sites', 'switches', 'vlans', 'practice/files', 'practice/guests', 'practice/name', 'practice/split']) {
+  for (const lab of ['dmz', 'home', 'sites', 'switches', 'vlans', 'practice/files', 'practice/guests', 'practice/name', 'practice/split', 'practice/wrong']) {
     const pt = JSON.parse(readFileSync(new URL(`../src/labs/${lab}.json`, import.meta.url), 'utf8'));
     const names = (file) => [
       ...file.nodes.map((n) => n.node),
@@ -358,4 +358,20 @@ test('each practice lab ships unsolved, its fix solves it, and opening everythin
     assert.deepEqual([check(plus(source))?.why, check(plus(source))?.goal.from], ['name', 'convidado']);
   }
   assert.equal(check({ ...plus('vlan:20'), firewall: { ...plus('vlan:20').firewall, default: 'allow', rules: [] } })?.why, 'open');
+});
+
+test('a lab checked by sending packets says when only the answer is lost', async () => {
+  const lab = JSON.parse(readFileSync(new URL('../src/labs/practice/wrong.json', import.meta.url), 'utf8'));
+  assert.equal(lab.practice.tried, true);
+  // As the engine answers the lab as it ships: ping both ways, SSH one way only.
+  const engine = (fixed) => async (goal, protocol, port) => {
+    if (goal.from === 'srv-sede' || port === 3389) return { there: false, back: false };
+    return { there: true, back: protocol === 'icmp' || fixed };
+  };
+  assert.deepEqual(await net.missedTried(lab.practice.goals, engine(false)).then((m) => [m?.why, m?.goal.service]), ['oneway', 'ssh']);
+  assert.equal(await net.missedTried(lab.practice.goals, engine(true)), null);
+  // Letting the answers through by a rule opens the server outward too.
+  const open = async (goal, protocol) => ({ there: true, back: true, protocol });
+  assert.equal((await net.missedTried(lab.practice.goals, open))?.why, 'open');
+  assert.equal((await net.missedTried(lab.practice.goals, async () => null))?.why, 'gone');
 });

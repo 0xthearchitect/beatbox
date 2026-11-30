@@ -1,0 +1,314 @@
+{
+  "cable_traffic": [],
+  "cidr": "10.60.1.0/24",
+  "dns": {},
+  "firewall": {
+    "answers": true,
+    "default": "deny",
+    "groups": {},
+    "names": [],
+    "rules": [
+      {
+        "action": "allow",
+        "destination": "srv-sede",
+        "ethertype": null,
+        "family": null,
+        "icmp_type": null,
+        "id": "r1",
+        "limit": null,
+        "log": false,
+        "port": 22,
+        "port_last": 22,
+        "protocol": "tcp",
+        "service": null,
+        "source": "vlan:2",
+        "state": "any"
+      },
+      {
+        "action": "allow",
+        "destination": "any",
+        "ethertype": null,
+        "family": null,
+        "icmp_type": null,
+        "id": "r2",
+        "limit": null,
+        "log": false,
+        "port": null,
+        "port_last": null,
+        "protocol": "icmp",
+        "service": null,
+        "source": "any",
+        "state": "any"
+      }
+    ],
+    "services": {}
+  },
+  "format": "beatbox-network",
+  "internet": false,
+  "nodes": [
+    {
+      "address": "10.60.1.20",
+      "addresses6": [],
+      "at": "sw1:2",
+      "light": {
+        "dhcp": true,
+        "dns": null,
+        "echo": true,
+        "gateway": null,
+        "kind": "server",
+        "ping": true,
+        "web": true
+      },
+      "mac": "02:bb:0a:3c:01:14",
+      "node": "srv-sede"
+    },
+    {
+      "address": "10.60.2.10",
+      "addresses6": [],
+      "at": "sw2:2",
+      "light": {
+        "dhcp": true,
+        "dns": null,
+        "echo": false,
+        "gateway": null,
+        "kind": "pc",
+        "ping": true,
+        "web": false
+      },
+      "mac": "02:bb:0a:3c:02:0a",
+      "node": "pc-filial"
+    }
+  ],
+  "practice": {
+    "goals": [
+      {
+        "from": "pc-filial",
+        "reach": true,
+        "service": "ping",
+        "to": "srv-sede"
+      },
+      {
+        "from": "pc-filial",
+        "reach": true,
+        "service": "ssh",
+        "to": "srv-sede"
+      },
+      {
+        "from": "srv-sede",
+        "reach": false,
+        "service": "ssh",
+        "to": "pc-filial"
+      },
+      {
+        "from": "pc-filial",
+        "reach": false,
+        "service": "remote_desktop",
+        "to": "srv-sede"
+      }
+    ],
+    "lab": "wrong",
+    "tried": true
+  },
+  "routers": [
+    {
+      "forwards": [],
+      "hidden": [],
+      "ipv6": [],
+      "main": true,
+      "name": "gw",
+      "networks": [
+        {
+          "address": "10.60.1.1",
+          "address6": "fd00:10:60:1::1",
+          "cidr": "10.60.1.0/24",
+          "ipv6": false,
+          "prefix6": "fd00:10:60:1::/64",
+          "vlan": 1
+        },
+        {
+          "address": "10.60.100.1",
+          "address6": "fd00:10:60:100::1",
+          "cidr": "10.60.100.0/24",
+          "ipv6": false,
+          "prefix6": "fd00:10:60:100::/64",
+          "vlan": 100
+        }
+      ],
+      "routes": [
+        {
+          "to": "10.60.2.0/24",
+          "via": "10.60.100.3"
+        }
+      ]
+    },
+    {
+      "forwards": [],
+      "hidden": [],
+      "ipv6": [],
+      "main": false,
+      "name": "r2",
+      "networks": [
+        {
+          "address": "10.60.2.1",
+          "address6": "fd00:10:60:2::1",
+          "cidr": "10.60.2.0/24",
+          "ipv6": false,
+          "prefix6": "fd00:10:60:2::/64",
+          "vlan": 2
+        },
+        {
+          "address": "10.60.100.2",
+          "address6": "fd00:10:60:100::1",
+          "cidr": "10.60.100.0/24",
+          "ipv6": false,
+          "prefix6": "fd00:10:60:100::/64",
+          "vlan": 100
+        }
+      ],
+      "routes": [
+        {
+          "to": "0.0.0.0/0",
+          "via": "10.60.100.1"
+        }
+      ]
+    },
+    {
+      "forwards": [],
+      "hidden": [],
+      "ipv6": [],
+      "main": false,
+      "name": "r3",
+      "networks": [
+        {
+          "address": "10.60.100.3",
+          "address6": "fd00:10:60:100::1",
+          "cidr": "10.60.100.0/24",
+          "ipv6": false,
+          "prefix6": "fd00:10:60:100::/64",
+          "vlan": 100
+        }
+      ],
+      "routes": [
+        {
+          "to": "10.60.2.0/24",
+          "via": "10.60.100.2"
+        }
+      ]
+    }
+  ],
+  "topology": {
+    "cables": [
+      [
+        "gw:1",
+        "sw1:1"
+      ],
+      [
+        "gw:2",
+        "sw3:1"
+      ],
+      [
+        "r2:1",
+        "sw3:2"
+      ],
+      [
+        "r3:1",
+        "sw3:3"
+      ],
+      [
+        "r2:2",
+        "sw2:1"
+      ]
+    ],
+    "devices": [
+      {
+        "kind": "router",
+        "name": "gw"
+      },
+      {
+        "kind": "router",
+        "name": "r2"
+      },
+      {
+        "kind": "router",
+        "name": "r3"
+      },
+      {
+        "kind": "switch",
+        "name": "sw1"
+      },
+      {
+        "kind": "switch",
+        "name": "sw2"
+      },
+      {
+        "kind": "switch",
+        "name": "sw3"
+      }
+    ],
+    "ports": {
+      "gw:2": {
+        "mode": "access",
+        "vlan": 100
+      },
+      "r2:1": {
+        "mode": "access",
+        "vlan": 100
+      },
+      "r2:2": {
+        "mode": "access",
+        "vlan": 2
+      },
+      "r3:1": {
+        "mode": "access",
+        "vlan": 100
+      },
+      "sw2:1": {
+        "mode": "access",
+        "vlan": 2
+      },
+      "sw2:2": {
+        "mode": "access",
+        "vlan": 2
+      },
+      "sw2:3": {
+        "mode": "access",
+        "vlan": 2
+      },
+      "sw2:4": {
+        "mode": "access",
+        "vlan": 2
+      },
+      "sw2:5": {
+        "mode": "access",
+        "vlan": 2
+      },
+      "sw3:1": {
+        "mode": "access",
+        "vlan": 100
+      },
+      "sw3:2": {
+        "mode": "access",
+        "vlan": 100
+      },
+      "sw3:3": {
+        "mode": "access",
+        "vlan": 100
+      },
+      "sw3:4": {
+        "mode": "access",
+        "vlan": 100
+      }
+    }
+  },
+  "traffic": {
+    "bandwidth_kbps": 0.0,
+    "jitter_ms": 0.0,
+    "latency_ms": 0.0,
+    "loss_percent": 0.0
+  },
+  "version": 1,
+  "vlan_names": {
+    "100": "Ligação",
+    "2": "Filial"
+  }
+}

@@ -199,6 +199,27 @@ pub struct Hop {
     pub ms: f64,
 }
 
+/// How a conversation tried on a copy went (`Net::try_reach`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tried {
+    /// Its first packet arrived.
+    pub there: bool,
+    /// And the answer came back.
+    pub back: bool,
+}
+
+/// A bare TCP segment, no options, checksum left for the caller.
+fn segment(source: u16, destination: u16, flags: u8) -> Vec<u8> {
+    let mut tcp = vec![0; 20];
+    tcp[0..2].copy_from_slice(&source.to_be_bytes());
+    tcp[2..4].copy_from_slice(&destination.to_be_bytes());
+    tcp[7] = 1;
+    tcp[12] = 0x50;
+    tcp[13] = flags;
+    tcp[14..16].copy_from_slice(&0xffffu16.to_be_bytes());
+    tcp
+}
+
 /// The way one conversation's packet went, and where it ended
 /// (`Net::flows`): the first packet's, and again whenever the outcome
 /// changes.
@@ -440,7 +461,6 @@ pub fn within(address: Ipv4Addr, network: Ipv4Addr, prefix: u8) -> bool {
 #[derive(Debug, Clone)]
 struct Seen {
     allowed: bool,
-    generation: u64,
     packets: u64,
     last: Instant,
     /// The rule that decided, or `None`: the default, or an answer to a
@@ -507,6 +527,11 @@ pub struct Net {
     pub counters: Counters,
     next_rule: u64,
     flows: HashMap<Flow, Seen>,
+    /// What each router itself saw, by router and conversation: let through
+    /// or not, and under which `generation`. A router takes a packet as an
+    /// answer only to what it saw begin, so a reply that comes back by
+    /// another router is new there, as it is to a real firewall.
+    seen_at: HashMap<(usize, Flow), (bool, u64)>,
     /// Every name each node asked for: (node, name).
     lookups: BTreeMap<(String, String), Lookup>,
     /// Bumped whenever a rule changes, so nothing that was allowed under the
@@ -776,6 +801,7 @@ impl Net {
             counters: Counters::default(),
             next_rule,
             flows: HashMap::new(),
+            seen_at: HashMap::new(),
             lookups: BTreeMap::new(),
             generation: 0,
             leaving: Vec::new(),
@@ -906,6 +932,7 @@ impl Net {
     /// mean what they did; the next packet starts them again.
     pub fn forget_conversations(&mut self) {
         self.flows.clear();
+        self.seen_at.clear();
         self.lookups.clear();
         self.paths.clear();
         self.nat.clear();
@@ -1732,14 +1759,16 @@ impl Net {
             == Verdict::Allow
     }
 
-    /// Decide on one conversation's packet, remember it, and say so when the
-    /// answer is news: a conversation that begins, or one that is refused.
-    fn police(&mut self, flow: Flow, ip: &[u8], said: &mut Vec<Said>) -> Verdict {
+    /// Decide on one conversation's packet at `router`, remember it, and say
+    /// so when the answer is news: a conversation that begins, or one that
+    /// is refused.
+    fn police(&mut self, router: usize, flow: Flow, ip: &[u8], said: &mut Vec<Said>) -> Verdict {
         let icmp = icmp_type(ip);
-        let reverse = self.flows.get(&flow.reverse());
+        let reverse = self.seen_at.get(&(router, flow.reverse())).copied();
         let answering = reverse.is_some();
         let answered = self.live.answers
-            && reverse.is_some_and(|r| r.allowed && r.generation == self.generation);
+            && reverse
+                .is_some_and(|(allowed, generation)| allowed && generation == self.generation);
         let (mut verdict, mut rule) = self.verdict(flow, icmp, answering);
         if verdict != Verdict::Allow && answered {
             verdict = Verdict::Allow;
@@ -1812,6 +1841,12 @@ impl Net {
             }
         }
         let allowed = verdict == Verdict::Allow;
+        if self.seen_at.len() >= 2 * FLOWS_KEPT {
+            let flows = &self.flows;
+            self.seen_at.retain(|(_, flow), _| flows.contains_key(flow));
+        }
+        self.seen_at
+            .insert((router, flow), (allowed, self.generation));
         if let Some(trail) = &mut self.trail
             && trail.flow == Some(flow)
         {
@@ -1825,12 +1860,10 @@ impl Net {
                 self.flows.clear();
             }
         }
-        let generation = self.generation;
         let previous = self.flows.insert(
             flow,
             Seen {
                 allowed,
-                generation,
                 packets: 0,
                 last: Instant::now(),
                 rule: rule.clone(),
@@ -1939,6 +1972,64 @@ impl Net {
                     && !seen.allowed
             })
             .map(|(_, seen)| seen.rule.clone())
+    }
+
+    /// How a conversation from node `from` to node `to` over `protocol`
+    /// (and `port`, for TCP and UDP) would go now: whether its first packet
+    /// arrives, and whether the answer comes back. Tried on a copy, so this
+    /// network remembers and counts nothing of it. A ping, a SYN and its
+    /// SYN-ACK, or a datagram and one back.
+    pub fn try_reach(&self, from: usize, to: usize, protocol: u8, port: u16) -> Tried {
+        let mut copy = self.clone();
+        copy.captures.clear();
+        // An ephemeral port, as a client would pick.
+        const CLIENT: u16 = 40000;
+        let (ask, answer) = match protocol {
+            frame::ICMP => {
+                let echo = frame::echo_request(0xbb, 1);
+                let back = frame::echo_reply(&echo).unwrap_or_default();
+                (echo, back)
+            }
+            frame::TCP => (segment(CLIENT, port, 0x02), segment(port, CLIENT, 0x12)),
+            _ => (frame::udp(CLIENT, port, b""), frame::udp(port, CLIENT, b"")),
+        };
+        let there = copy.send_from(from, to, protocol, &ask);
+        let back = there && copy.send_from(to, from, protocol, &answer);
+        Tried { there, back }
+    }
+
+    /// One IPv4 packet from node `from` to node `to`, sent the way that
+    /// machine would: straight to `to` on its own network, otherwise to its
+    /// router. Whether `to` got it.
+    fn send_from(&mut self, from: usize, to: usize, protocol: u8, payload: &[u8]) -> bool {
+        let (me, them) = (self.nodes[from].clone(), self.nodes[to].clone());
+        let mut payload = payload.to_vec();
+        if protocol == frame::TCP || protocol == frame::UDP {
+            let at = if protocol == frame::TCP { 16 } else { 6 };
+            payload[at..at + 2].fill(0);
+            let mut pseudo = [me.address.octets(), them.address.octets()].concat();
+            pseudo.extend_from_slice(&[0, protocol]);
+            pseudo.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+            pseudo.extend_from_slice(&payload);
+            payload[at..at + 2].copy_from_slice(&frame::checksum(&pseudo).to_be_bytes());
+        }
+        let next = match self.serving(from) {
+            Some((router, _, side)) if !within(them.address, side.range.0, side.range.1) => {
+                self.router_mac(router)
+            }
+            _ => them.mac,
+        };
+        let ip = frame::ipv4_packet(me.address, them.address, protocol, &payload);
+        let (out, _) = self.handle(from, &frame::ethernet(next, me.mac, frame::ETHER_IPV4, &ip));
+        out.iter().any(|(node, bytes)| {
+            *node == to
+                && frame::untag(bytes)
+                    .map_or_else(
+                        || frame::ipv4(bytes).map(|p| p.flow),
+                        |(_, plain)| frame::ipv4(&plain).map(|p| p.flow),
+                    )
+                    .is_some_and(|flow| flow.destination == IpAddr::V4(them.address))
+        })
     }
 
     /// The limited rule that cut a conversation from `source` to
@@ -2910,7 +3001,7 @@ impl Net {
                     if !honest {
                         self.counters.refused += 1;
                     } else {
-                        match self.police(flow, ip, said) {
+                        match self.police(router, flow, ip, said) {
                             Verdict::Allow => self.bridge(at, to, bytes, &mut sent),
                             verdict => {
                                 self.counters.blocked += 1;
@@ -3045,7 +3136,7 @@ impl Net {
                 self.counters.refused += 1;
                 return;
             }
-            match self.police(flow, ip, said) {
+            match self.police(router, flow, ip, said) {
                 Verdict::Allow => self.bridge(at, to, bytes, sent),
                 verdict => {
                     self.counters.blocked += 1;
@@ -3110,7 +3201,7 @@ impl Net {
             return;
         };
         if !related {
-            match self.police(flow, ip, said) {
+            match self.police(router, flow, ip, said) {
                 Verdict::Allow => {}
                 verdict => {
                     self.counters.blocked += 1;
@@ -3255,7 +3346,7 @@ impl Net {
         });
         let Some(next) = self.next_hop(router, flow.destination4()) else {
             if Some(router) == self.topology.router() && self.outside(flow.destination4()) {
-                if self.leave(flow, ip, said) == Verdict::Reject {
+                if self.leave(router, flow, ip, said) == Verdict::Reject {
                     answers.push(self.refusal(router, sender, flow, ip));
                 }
             } else {
@@ -3286,7 +3377,7 @@ impl Net {
             return;
         }
         if !related {
-            match self.police(flow, ip, said) {
+            match self.police(router, flow, ip, said) {
                 Verdict::Allow => {}
                 verdict => {
                     self.counters.blocked += 1;
@@ -3577,13 +3668,13 @@ impl Net {
     /// ponytail: no ICMP out yet; ping needs an ICMP socket, which an
     /// unprivileged process has only where the system allows it.
     /// What the firewall said: `Allow` when it went, or went nowhere.
-    fn leave(&mut self, flow: Flow, ip: &[u8], said: &mut Vec<Said>) -> Verdict {
+    fn leave(&mut self, router: usize, flow: Flow, ip: &[u8], said: &mut Vec<Said>) -> Verdict {
         let carried = flow.protocol == frame::UDP || flow.protocol == frame::TCP;
         if !self.live.internet || !self.outside(flow.destination4()) || !carried {
             self.counters.unroutable += 1;
             return Verdict::Allow;
         }
-        let verdict = self.police(flow, ip, said);
+        let verdict = self.police(router, flow, ip, said);
         if verdict != Verdict::Allow {
             self.counters.blocked += 1;
             return verdict;
@@ -3619,8 +3710,10 @@ impl Net {
             return (out, said);
         };
         let from_gateway = self.is_router(back.source);
+        // The internet comes in at the main router, where what went out left.
+        let main = self.topology.router().unwrap_or_default();
         if !self.live.internet
-            || (!from_gateway && self.police(back, &[], &mut said) != Verdict::Allow)
+            || (!from_gateway && self.police(main, back, &[], &mut said) != Verdict::Allow)
         {
             self.counters.blocked += 1;
             return (out, said);
@@ -3656,7 +3749,8 @@ impl Net {
             self.counters.refused += 1;
             return (Vec::new(), said);
         };
-        if !self.live.internet || self.police(back, ip, &mut said) != Verdict::Allow {
+        let main = self.topology.router().unwrap_or_default();
+        if !self.live.internet || self.police(main, back, ip, &mut said) != Verdict::Allow {
             self.counters.blocked += 1;
             return (Vec::new(), said);
         }
@@ -5574,6 +5668,121 @@ mod tests {
         // Another port stays shut.
         let (out, _) = net.handle(a, &syn_via(&net, a, GATEWAY_MAC, outside, 22));
         assert!(out.iter().all(|o| o.0 != c));
+    }
+
+    /// c sits behind r2, which also has a leg on a's network: c reaches a
+    /// straight from r2, and a answers through its own gateway, gw.
+    fn the_long_way_back() -> Net {
+        let mut net = net();
+        net.nodes.truncate(1);
+        let r2 = net.add_device(Kind::Router, "r2");
+        let end = |device, port| End { device, port };
+        net.link(end(0, 100), end(r2, 0)).unwrap();
+        let side = |range: [u8; 4], prefix, address: [u8; 4]| Side {
+            range: (Ipv4Addr::from(range), prefix),
+            address: Ipv4Addr::from(address),
+        };
+        net.set_network(r2, 1, Some(side([10, 10, 10, 0], 24, [10, 10, 10, 2])))
+            .unwrap();
+        net.set_network(r2, 20, Some(side([10, 20, 0, 0], 24, [10, 20, 0, 1])))
+            .unwrap();
+        let address = Ipv4Addr::new(10, 20, 0, 10);
+        net.nodes.push(Node {
+            name: "c".into(),
+            address,
+            mac: frame::node_mac(address),
+            port: Port::Path(PathBuf::from("c")),
+            at: end(r2, 5),
+        });
+        net.topology.modes.insert(end(r2, 5), Mode::Access(20));
+        net.add_route(
+            0,
+            Route {
+                to: (Ipv4Addr::new(10, 20, 0, 0), 24),
+                via: Ipv4Addr::new(10, 10, 10, 2),
+            },
+        )
+        .unwrap();
+        net
+    }
+
+    #[test]
+    fn a_reply_that_comes_back_by_another_router_is_new_there() {
+        let mut net = the_long_way_back();
+        let (a, c, r2) = (0, 1, 1);
+        net.set_default(false);
+        for (protocol, ports) in [
+            (Some(frame::TCP), Some((22, 22))),
+            (Some(frame::ICMP), None),
+        ] {
+            net.add_rule(Rule {
+                verdict: Verdict::Allow,
+                source: if ports.is_some() { "c" } else { "any" }.into(),
+                destination: if ports.is_some() { "a" } else { "any" }.into(),
+                protocol,
+                ports,
+                ..Rule::default()
+            });
+        }
+        let (to_a, to_c) = (net.nodes[a].address, net.nodes[c].address);
+        // Ping: r2 lets the echo through, gw the reply, each by the ICMP rule.
+        let mut ping = ping_via_gateway(&net, c, to_a, 64);
+        ping[0..6].copy_from_slice(&net.router_mac(r2));
+        let (out, _) = net.handle(c, &ping);
+        assert!(out.iter().any(|o| o.0 == a), "a gets the ping");
+        let mut pong = ping_via_gateway(&net, a, to_c, 64);
+        pong[14 + 20] = 0; // echo reply
+        let (out, _) = net.handle(a, &pong);
+        assert!(out.iter().any(|o| o.0 == c), "c gets the reply");
+        // SSH: r2 lets the SYN through; gw never saw it, so a's SYN-ACK is
+        // new there, and no rule lets a open a conversation to c.
+        let (out, _) = net.handle(c, &syn_via(&net, c, net.router_mac(r2), to_a, 22));
+        assert!(out.iter().any(|o| o.0 == a), "a gets the SYN");
+        let mut synack = syn_via(&net, a, GATEWAY_MAC, to_c, 0x9c40);
+        let mut ip = synack[14..].to_vec();
+        ip[20..22].copy_from_slice(&22u16.to_be_bytes());
+        frame::rewrite(&mut ip, None, None);
+        synack.truncate(14);
+        synack.extend_from_slice(&ip);
+        let (out, _) = net.handle(a, &synack);
+        assert!(out.iter().all(|o| o.0 != c), "the SYN-ACK dies at gw");
+        let flows = net.flows();
+        let refused = flows
+            .iter()
+            .find(|f| f["source_node"] == "a" && f["port"] == 0x9c40)
+            .expect("told as refused");
+        assert_eq!(refused["action"], "deny");
+    }
+
+    #[test]
+    fn a_conversation_tried_on_a_copy_says_how_far_it_got() {
+        let mut net = the_long_way_back();
+        let (a, c) = (0, 1);
+        net.set_default(false);
+        let allow = |protocol, ports: Option<(u16, u16)>, source: &str, destination: &str| Rule {
+            verdict: Verdict::Allow,
+            source: source.into(),
+            destination: destination.into(),
+            protocol,
+            ports,
+            ..Rule::default()
+        };
+        net.add_rule(allow(Some(frame::TCP), Some((22, 22)), "c", "a"));
+        net.add_rule(allow(Some(frame::ICMP), None, "any", "any"));
+        let tried = |net: &Net, protocol, port| {
+            let t = net.try_reach(c, a, protocol, port);
+            (t.there, t.back)
+        };
+        assert_eq!(tried(&net, frame::ICMP, 0), (true, true), "ping works");
+        assert_eq!(tried(&net, frame::TCP, 22), (true, false), "SSH doesn't");
+        assert_eq!(
+            tried(&net, frame::TCP, 80),
+            (false, false),
+            "no rule for 80"
+        );
+        // Nothing of it stays in the network.
+        assert!(net.flows().is_empty());
+        assert_eq!(net.counters.received, 0);
     }
 
     #[test]

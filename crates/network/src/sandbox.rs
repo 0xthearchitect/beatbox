@@ -25,12 +25,13 @@ use crate::switch::{
 use crate::topology::{self, End, Mode, Topology};
 
 /// What a network can do.
-pub const CAPABILITIES: [&str; 60] = [
+pub const CAPABILITIES: [&str; 61] = [
     LIFECYCLE_RESET,
     LIFECYCLE_RECONFIGURE,
     "network.attach",
     "network.detach",
     "network.flows",
+    "network.try",
     "network.export",
     "network.import",
     "point.save",
@@ -92,7 +93,7 @@ pub const CAPABILITIES: [&str; 60] = [
 /// runtime checks the inputs' kinds; `firewall.add`'s ends and `dns.*`'s
 /// names are checked again here for what they say.
 pub fn actions() -> Vec<ActionSpec> {
-    use Kind::{List, Number, Object, Text};
+    use Kind::{Bool, List, Number, Object, Text};
     let need = Field::required;
     let may = Field::optional;
     let traffic = || {
@@ -130,6 +131,16 @@ pub fn actions() -> Vec<ActionSpec> {
             "network.flows",
             vec![],
             vec![need("flows", List), need("lookups", List)],
+        ),
+        ActionSpec::new(
+            "network.try",
+            vec![
+                need("from", Text),
+                need("to", Text),
+                need("protocol", Text),
+                may("port", Number),
+            ],
+            vec![need("there", Bool), need("back", Bool)],
         ),
         ActionSpec::new(
             "network.export",
@@ -1465,6 +1476,7 @@ impl SandboxProvider for NetworkSandbox {
         if !matches!(
             action.capability(),
             "network.flows"
+                | "network.try"
                 | "network.export"
                 | "point.save"
                 | "point.list"
@@ -2134,6 +2146,36 @@ impl NetworkSandbox {
             "network.flows" => {
                 let net = self.net()?;
                 Ok(data!({"flows": net.flows(), "lookups": net.lookups()}))
+            }
+            "network.try" => {
+                let net = self.net()?;
+                let node = |key| {
+                    let name = text(action, key);
+                    net.nodes
+                        .iter()
+                        .position(|n| n.name == name)
+                        .ok_or_else(|| refused(reason!("network.no_such_node", node = name)))
+                };
+                let (from, to) = (node("from")?, node("to")?);
+                let protocol = match text(action, "protocol").as_str() {
+                    "tcp" => frame::TCP,
+                    "udp" => frame::UDP,
+                    "icmp" => frame::ICMP,
+                    other => {
+                        return Err(refused(reason!(
+                            "network.bad_rule",
+                            field = "protocol",
+                            value = other
+                        )));
+                    }
+                };
+                let port = action
+                    .argument("port")
+                    .and_then(Value::as_u64)
+                    .and_then(|p| u16::try_from(p).ok())
+                    .unwrap_or(0);
+                let tried = net.try_reach(from, to, protocol, port);
+                Ok(data!({"there": tried.there, "back": tried.back}))
             }
             "firewall.add" => {
                 let rule = rule(&Value::Object(action.arguments.clone())).map_err(refused)?;

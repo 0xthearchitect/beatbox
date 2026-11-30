@@ -13,6 +13,13 @@
 
 - A fourth practice lab, One name, two answers: portal.local should lead
   the office to the intranet and a guest to the public site.
+- Each router keeps its own memory of the conversations it lets through.
+  An answer that comes back by another router is new there, and the
+  firewall judges it as new, as a real one would. Networks with one router,
+  or where answers come back the same way, work as before.
+- A fifth practice lab, Ping works, SSH doesn't: answers that come back the
+  wrong way. Its Check sends the packets, so it sees what the rules alone
+  can't.
 - A network made from a lab shows whole at once, instead of empty until
   something else changed.
 - The remove button on a site or name rule shows when you point at it.

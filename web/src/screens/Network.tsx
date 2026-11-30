@@ -9,7 +9,7 @@ import { service, tell, type RawFlow, type Service, type Talk } from '../flows';
 import {
   EDITOR, OUT_THERE, PRESETS, SERVICES, decide, editorPicture, feel, hits, modeOf, presetOf, reach,
   fits, servedBy, suggestRange, type RouterInfo, vlanOf, vlansIn, type Cable, type RouterNet, type Here, type PortMode, type Rule, type Topo,
-  type Dhcp, type DnsRecord, askName, cutBy, missed, type Goal,
+  type Dhcp, type DnsRecord, askName, cutBy, missed, missedTried, type Goal,
 } from '../network';
 import { href, navigate, useRouteParams } from '../router';
 import { labInEnglish } from '../network';
@@ -22,6 +22,7 @@ import practiceFiles from '../labs/practice/files.json';
 import practiceGuests from '../labs/practice/guests.json';
 import practiceName from '../labs/practice/name.json';
 import practiceSplit from '../labs/practice/split.json';
+import practiceWrong from '../labs/practice/wrong.json';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
 } from '@/components/animate-ui/components/radix/dropdown-menu';
@@ -315,13 +316,18 @@ function Page({ page, children, net, title, lede, info, actions }: {
 const LABS = { switches: labSwitches, home: labHome, vlans: labVlans, sites: labSites, dmz: labDmz } as Record<string, NetFile>;
 const STARTS = ['empty', ...Object.keys(LABS)];
 /** Labs with a problem planted and the goals that say it is fixed. In this order, for "Next lab". */
-const PRACTICE = { files: practiceFiles, guests: practiceGuests, name: practiceName, split: practiceSplit } as Record<string, NetFile>;
+const PRACTICE = { files: practiceFiles, guests: practiceGuests, name: practiceName, split: practiceSplit, wrong: practiceWrong } as Record<string, NetFile>;
 /** The template each one grew from, for its picture. */
-const PRACTICE_SKETCH: Record<string, string> = { files: 'vlans', guests: 'home', name: 'vlans', split: 'vlans' };
+const PRACTICE_SKETCH: Record<string, string> = { files: 'vlans', guests: 'home', name: 'vlans', split: 'vlans', wrong: 'wrong' };
 /** The page where each one is fixed. */
-const PRACTICE_PLACE: Record<string, 'firewall' | 'names' | 'name_rules'> = { files: 'firewall', guests: 'firewall', name: 'names', split: 'name_rules' };
+const PRACTICE_PLACE: Record<string, 'firewall' | 'names' | 'name_rules' | 'router'> = {
+  files: 'firewall', guests: 'firewall', name: 'names', split: 'name_rules', wrong: 'router',
+};
 /** Where each place is; name rules sit on the firewall's second tab. */
-const PLACE_HREF = { firewall: href('network/firewall'), names: href('network/names'), name_rules: href('network/firewall', { tab: 'names' }) };
+const PLACE_HREF = {
+  firewall: href('network/firewall'), names: href('network/names'), name_rules: href('network/firewall', { tab: 'names' }),
+  router: href('network/router'),
+};
 
 /** Labs ship with Portuguese names: a page in English gets them in English. */
 function labIn(lab: NetFile): NetFile {
@@ -412,6 +418,15 @@ function LabSketch({ kind }: { kind: string }) {
       drop(x, 43, 56, 64, -22); drop(x, 43, 56, 64, 22);
       tile(x, 30, 'router', router); tile(x - 22, 75, 'terminal', undefined, 28, 20); tile(x + 22, 75, 'server', undefined, 28, 20);
     }
+  }
+  // The answer's way back, by the router that never saw the question.
+  if (kind === 'wrong') {
+    const back = 'var(--bb-color-amber)';
+    wire([[57, 20], [143, 20]], v1);
+    wire([[54, 30], [85, 50]], back, true); wire([[115, 50], [146, 30]], back, true);
+    wire([[40, 33], [40, 77]]); wire([[160, 33], [160, 77]]);
+    tile(40, 20, 'router', router); tile(160, 20, 'router', router); tile(100, 54, 'router', back);
+    tile(40, 88, 'server', undefined, 28, 20); tile(160, 88, 'terminal', undefined, 28, 20);
   }
   if (kind === 'dmz') {
     const dmz = 'var(--bb-color-amber)';
@@ -2559,7 +2574,23 @@ function Practice({ net }: { net: Net }) {
   const labs = Object.keys(PRACTICE);
   const next = labs[labs.indexOf(lab) + 1];
 
-  function check() {
+  async function check() {
+    // A lab whose answers can come back by another router asks the engine to send the packets.
+    if (practice.tried === true) {
+      setBusy(true);
+      setTold('');
+      try {
+        const miss = await missedTried(goals, async (goal, protocol, port) => {
+          const outcome = await call('sandbox.act', { id: network.id, capability: 'network.try', arguments: { from: goal.from, to: goal.to, protocol, port } });
+          return outcome.ok ? { there: bag(outcome.data).there === true, back: bag(outcome.data).back === true } : null;
+        });
+        setChecked({ at: new Date(), miss });
+      } catch (error) {
+        setTold(fault(error));
+      }
+      setBusy(false);
+      return;
+    }
     const dns = Object.fromEntries(Object.entries(bag(net.facts.dns)).map(([name, address]) => [name, String(address)]));
     setChecked({ at: new Date(), miss: missed(goals, net.rules, net.defaultAllow, net.here, net.names, { dns, records: net.records, domain: net.domain }) });
   }
@@ -2601,7 +2632,7 @@ function Practice({ net }: { net: Net }) {
               ) : (
                 <>
                   <Button size="sm" variant="ghost" onClick={() => setHint(!hint)}>{t('beatbox.net.practice.hint')}</Button>
-                  <Button size="sm" variant="primary" icon="check" onClick={check}>{t('beatbox.net.practice.check')}</Button>
+                  <Button size="sm" variant="primary" icon="check" disabled={busy} onClick={() => void check()}>{t('beatbox.net.practice.check')}</Button>
                 </>
               )}
             </span>

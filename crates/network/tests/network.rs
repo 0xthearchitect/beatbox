@@ -1670,3 +1670,49 @@ fn the_router_answers_records_and_hands_out_addresses_as_told() {
     assert_eq!(facts["routers"][0]["networks"][0]["dhcp"]["first"], 50);
     assert_eq!(settles(&copy, "pc1", "10.60.0.50")["dns"], "10.60.0.53");
 }
+
+/// The practice lab "wrong": ping works and SSH doesn't, because gw sends
+/// the answers by r3, which never saw them begin. Mending gw's route is the
+/// fix; letting the answers through by a rule opens the server outward too.
+#[test]
+fn the_wrong_way_lab_breaks_ssh_until_the_route_is_mended() {
+    let lab: serde_json::Value =
+        serde_json::from_str(include_str!("../../../web/src/labs/practice/wrong.json")).unwrap();
+    let (_runtime, net, _log, room) = network(data!({"cidr": "10.60.1.0/24"}));
+    ok(net.act("network.import", data!({"state": lab})).unwrap());
+    let tried = |from: &str, to: &str, protocol: &str, port: u16| {
+        let got = ok(net
+            .act(
+                "network.try",
+                data!({"from": from, "to": to, "protocol": protocol, "port": port}),
+            )
+            .unwrap());
+        (
+            got["there"].as_bool().unwrap(),
+            got["back"].as_bool().unwrap(),
+        )
+    };
+    assert_eq!(tried("pc-filial", "srv-sede", "icmp", 0), (true, true));
+    assert_eq!(tried("pc-filial", "srv-sede", "tcp", 22), (true, false));
+    assert!(!tried("srv-sede", "pc-filial", "tcp", 22).0);
+    ok(net
+        .act("route.remove", data!({"to": "10.60.2.0/24"}))
+        .unwrap());
+    ok(net
+        .act(
+            "route.add",
+            data!({"to": "10.60.2.0/24", "via": "10.60.100.2"}),
+        )
+        .unwrap());
+    assert_eq!(tried("pc-filial", "srv-sede", "tcp", 22), (true, true));
+    assert!(!tried("srv-sede", "pc-filial", "tcp", 22).0);
+    assert!(
+        !net.act(
+            "network.try",
+            data!({"from": "nobody", "to": "srv-sede", "protocol": "tcp"})
+        )
+        .unwrap()
+        .ok
+    );
+    let _ = std::fs::remove_dir_all(room);
+}
