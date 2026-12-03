@@ -4,6 +4,7 @@
   "name": "PostgreSQL database",
   "description": "A PostgreSQL database in UTF-8, initialized on first start and kept across restarts. Needs PostgreSQL installed in the guest. Finds its programs automatically and prepares the postgres account and data folder. The initial password only applies to a new database.",
   "author": "BeatBox",
+  "runs_as": "postgres",
   "runtime": {
     "type": "process",
     "command": [

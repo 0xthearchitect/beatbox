@@ -154,6 +154,32 @@ export function Meter({ value, max, tone }: { value: number; max: number; tone?:
   );
 }
 
+/** What something uses now: its value, what it may use, and a bar. */
+export function Usage({ label, value, of, ratio, tone }: {
+  label: ReactNode; value: string; of?: string; ratio: number; tone?: Tone;
+}) {
+  return (
+    <div className="bb-usage">
+      <span className="bb-usage-head"><span>{label}</span><span className="bb-faint"><b>{value}</b>{of ? ` ${of}` : ''}</span></span>
+      <Meter value={ratio} max={1} tone={tone} />
+    </div>
+  );
+}
+
+/** One choice out of a few, side by side. */
+export function Segmented<T extends string>({ label, value, options, onChange, disabled }: {
+  label: string; value: T; options: { value: T; label: string }[]; onChange: (value: T) => void; disabled?: boolean;
+}) {
+  return (
+    <span className="bb-seg" role="radiogroup" aria-label={label}>
+      {options.map((each) => (
+        <button key={each.value} type="button" role="radio" aria-checked={value === each.value} disabled={disabled}
+                className={value === each.value ? 'on' : ''} onClick={() => onChange(each.value)}>{each.label}</button>
+      ))}
+    </span>
+  );
+}
+
 export function KeyValue({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
     <div className="bb-kv">

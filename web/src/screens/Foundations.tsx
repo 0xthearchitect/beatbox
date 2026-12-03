@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   Button, Card, ChipRow, CloseButton, Counter, Cube, CubeWire, Icon, IconButton, KeyValue, Logo, Meter, Pill, PortInput,
+  Segmented, Usage,
 } from '../components';
 import type { Tone } from '../components';
 import { Select, type SelectGroup, type SelectOption } from '../components/Select';
@@ -218,6 +219,41 @@ function NumberSection() {
   );
 }
 
+/** The Server's own look: live use against a limit, a choice in a row, and a problem with the one thing that fixes it. */
+function ServerLookSection() {
+  const [pick, setPick] = useState('up');
+  return (
+    <>
+      <SectionHead title={t('beatbox.foundations.server_look')} note={t('beatbox.foundations.server_look_note')} />
+      <div className="bb-look-demo">
+        <Card>
+          <div className="bb-srv-sidepart bb-srv-uses">
+            <small>{t('beatbox.srv.uses.title')}</small>
+            <Usage label={t('beatbox.srv.uses.memory')} value="148 MB" of={t('beatbox.srv.uses.of', { limit: '512 MB' })} ratio={0.29} tone="mint" />
+            <Usage label={t('beatbox.srv.uses.cpu')} value="92%" of={t('beatbox.srv.uses.of', { limit: t('beatbox.srv.limits.half').toLocaleLowerCase() })} ratio={0.92} tone="amber" />
+          </div>
+        </Card>
+        <Card>
+          <div className="bb-srv-limitsgrid">
+            <span>{t('beatbox.srv.uses.memory')}</span>
+            <Segmented label={t('beatbox.srv.uses.memory')} value={pick} onChange={setPick}
+                       options={[{ value: 'none', label: t('beatbox.srv.limits.none') }, { value: 'up', label: t('beatbox.srv.limits.up_to') }]} />
+          </div>
+        </Card>
+        <div className="bb-why-box is-rose">
+          <span className="bb-why-tag is-seen">{t('beatbox.srv.why.seen')}</span>
+          <b>{t('beatbox.srv.why.maybe.stopped', { service: 'site' })}</b>
+          <span>{runtimeText('beatbox.server.out_of_memory', { service: 'site', memory_mb: 128 })}</span>
+          <span className="bb-why-acts is-start">
+            <Button size="sm">{t('beatbox.srv.why.log')}</Button>
+            <Button size="sm" variant="primary">{t('beatbox.srv.limits.raise', { memory: 256 })}</Button>
+          </span>
+        </div>
+      </div>
+    </>
+  );
+}
+
 export function Foundations() {
   return (
     <>
@@ -284,6 +320,8 @@ export function Foundations() {
       <MenuSection />
 
       <NumberSection />
+
+      <ServerLookSection />
 
       <SectionHead title={t('beatbox.foundations.close')} note={t('beatbox.foundations.close_note')} />
       <div className="bb-close-demo">

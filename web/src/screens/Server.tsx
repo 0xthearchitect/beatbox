@@ -14,6 +14,7 @@ import { LogLines, Why, told as toldOf, useDiary, useNames } from './ServerWhy';
 import { bytes } from '../components/FilePicker';
 import { sampleAddress } from '../network';
 import { clock } from './MachineParts';
+import { LimitsFields, Uses, limitsArgument, limitsOf, limitsValid, type Limits } from './ServerLimits';
 
 /**
  * The Server screen: a card per service, in plain words. Engine names only
@@ -54,7 +55,13 @@ export interface Service {
   after: string[];
   /** How often the Server restarted it on its own, recently. */
   restarts: number;
+  /** What it may use of its machine. */
+  limits: Limits;
+  /** Who it runs as in its machine; null inside BeatBox. */
+  runsAs: RunsAs | null;
 }
+/** `own` its own user, `definition` one its program steps down to, `agent` the agent's (not root), `update` root until updated. */
+export interface RunsAs { kind: string; user: string | null; writes: string | null }
 export interface Setting { kind: string; default?: unknown; values?: string[] }
 export interface Definition {
   id: string;
@@ -181,6 +188,11 @@ export function useServer() {
         wanted: row.wanted === true,
         after: Array.isArray(row.after) ? row.after.map(String) : [],
         restarts: Number(row.restarts ?? 0),
+        limits: limitsOf(row.limits),
+        runsAs: row.runs_as && typeof row.runs_as === 'object' ? {
+          kind: text(bag(row.runs_as).kind), user: bag(row.runs_as).user == null ? null : text(bag(row.runs_as).user),
+          writes: bag(row.runs_as).writes == null ? null : text(bag(row.runs_as).writes),
+        } : null,
         endpoints: rows(row.endpoints).map((end) => ({
           protocol: end.protocol == null ? null : text(end.protocol), transport: text(end.transport),
           address: text(end.address), port: Number(end.port),
@@ -717,6 +729,19 @@ function Side({ srv, service, check, onPrepare, onPick }: {
           ) : null}
           {/* Same text as the problem box? Don't say it twice. */}
           {told && told !== problem ? <p className="bb-sbx-no" style={{ margin: 0 }}>{told}</p> : null}
+          {outdated ? (
+            <div className="bb-srv-update">
+              <span className="bb-srv-update-text">
+                <b>{t('beatbox.srv.update.title', { version: definition.version })}</b>
+                <Info text={t('beatbox.srv.update.info')} />
+              </span>
+              {running ? <small className="bb-faint">{t('beatbox.srv.side.stop_first')}</small> : null}
+              <Button size="sm" icon="refresh" disabled={busy || running}
+                      onClick={() => void run('service.configure', { config: {}, update_definition: true })}>
+                {t('beatbox.srv.update.do')}
+              </Button>
+            </div>
+          ) : null}
 
           {live ? [false, true].map((inbox) => {
             const ends = service.endpoints.filter((end) => (end.protocol === 'http' && service.endpoints.some((each) => each.protocol === 'smtp')) === inbox);
@@ -743,6 +768,8 @@ function Side({ srv, service, check, onPrepare, onPick }: {
             );
           }) : null}
 
+          {live ? <Uses key={`uses-${service.name}`} srv={srv} service={service} /> : null}
+
           {live ? <FromElsewhere key={`from-${service.name}`} srv={srv} service={service} /> : null}
 
           <Copies key={`copies-${service.name}`} srv={srv} service={service} />
@@ -753,15 +780,6 @@ function Side({ srv, service, check, onPrepare, onPick }: {
               {live && capabilities.length ? <Asks key={`asks-${service.name}`} srv={srv} service={service} definition={definition} /> : null}
               <Needs needs={needs} />
               <After srv={srv} service={service} />
-              {outdated ? (
-                <div className="bb-srv-row">
-                  <Button size="sm" icon="refresh" disabled={busy || running}
-                          onClick={() => void run('service.configure', { config: {}, update_definition: true })}>
-                    {t('beatbox.srv.update_definition', { version: definition.version })}
-                  </Button>
-                  {running ? <small className="bb-faint">{t('beatbox.srv.side.stop_first')}</small> : null}
-                </div>
-              ) : null}
               <dl className="bb-srv-facts">
                 <dt>{t('beatbox.srv.fact.definition')}</dt><dd>{service.definition} · {runtimeText(`beatbox.srv.source.${definition?.source ?? 'inline'}`)}</dd>
                 {service.endpoints.map((end) => (
@@ -769,7 +787,8 @@ function Side({ srv, service, check, onPrepare, onPick }: {
                     <dt>{t('beatbox.srv.fact.port')}</dt><dd>{end.transport} {end.port}</dd>
                   </span>
                 ))}
-                {service.pid ? <><dt>{t('beatbox.srv.fact.runs')}</dt><dd>pid {service.pid}</dd></> : null}
+                {service.runsAs ? <RunsAsRows service={service} machine={machine} /> : null}
+                {service.pid ? <><dt>{t('beatbox.srv.fact.process')}</dt><dd>pid {service.pid}</dd></> : null}
                 {definition?.runtime === 'internal' ? <><dt>{t('beatbox.srv.fact.runs')}</dt><dd>{t('beatbox.srv.inside')}</dd></> : null}
                 {Object.entries(service.config).map(([key, value]) => (
                   <span key={key} style={{ display: 'contents' }}><dt>{keyWord(key)}</dt>
@@ -1174,6 +1193,9 @@ function Configure({ srv, definition, service, onBack, onDone }: {
   }, [srv.id]);
   const [busy, setBusy] = useState(false);
   const [told, setTold] = useState('');
+  // Only a service that exists and runs as a program of its machine can be held to limits.
+  const limitable = Boolean(service) && definition.runtime === 'process';
+  const [limits, setLimits] = useState<Limits>(() => service?.limits ?? {});
   const web = definition.id === 'http-static' && Boolean(definition.configuration.mode);
   const nginx = definition.id === 'nginx' && Boolean(definition.configuration.mode);
   const mode = String(values.mode || (web ? 'page' : 'folder'));
@@ -1205,7 +1227,7 @@ function Configure({ srv, definition, service, onBack, onDone }: {
       .map(([key, setting]) => [key, shared[key] ? { shared: shared[key] } : asValue(setting, values[key] ?? '')]));
     try {
       if (service) {
-        await act(srv.id, 'service.configure', { service: service.name, config });
+        await act(srv.id, 'service.configure', { service: service.name, config, ...(limitable ? { limits: limitsArgument(limits) } : {}) });
         await srv.load();
         onDone();
         return;
@@ -1274,6 +1296,7 @@ function Configure({ srv, definition, service, onBack, onDone }: {
           </div>
         </details>
       ) : null}
+      {limitable ? <LimitsFields srv={srv} value={limits} onChange={setLimits} /> : null}
       </fieldset>
       {told ? <div className="bb-sbx-no bb-srv-form-notice" role="alert">
         <span>{told}</span>
@@ -1284,7 +1307,7 @@ function Configure({ srv, definition, service, onBack, onDone }: {
       </div> : null}
       <div className="bb-srv-formfoot">
         <Button icon="back" disabled={busy} onClick={onBack}>{t(service ? 'beatbox.files.cancel' : 'beatbox.srv.back')}</Button>
-        <Button variant="primary" icon={service ? 'check' : 'play'} disabled={busy || !name.trim() || invalidPort} onClick={() => void make()}>
+        <Button variant="primary" icon={service ? 'check' : 'play'} disabled={busy || !name.trim() || invalidPort || !limitsValid(limits)} onClick={() => void make()}>
           {t(service ? 'beatbox.srv.edit.save' : 'beatbox.srv.put_to_work')}
         </Button>
       </div>
@@ -1403,5 +1426,24 @@ export function NewServer() {
                 onClick={() => void make()}>{t('beatbox.srv.new.make')}</Button>
       </div>
     </div>
+  );
+}
+
+/** Who it runs as and the one folder it may write, in More about this service. */
+function RunsAsRows({ service, machine }: { service: Service; machine: string }) {
+  const runs = service.runsAs!;
+  const user = text(runs.user);
+  // Its program steps down to its own well-known user: PostgreSQL's, or the web server's.
+  const who = runs.kind === 'definition' ? (user === 'postgres' ? 'postgres' : 'web') : runs.kind;
+  const info = runtimeText(`beatbox.srv.runs.${who}_info`, { service: service.name, user, machine });
+  // A Website serving a folder writes nothing: only what it reads says anything.
+  const reads = service.definition === 'http-static' && service.config.mode !== 'page' ? text(service.config.root) : '';
+  return (
+    <>
+      <dt className="bb-srv-factinfo">{t('beatbox.srv.fact.runs')}<Info text={info} /></dt>
+      <dd><span className="bb-srv-plain">{runtimeText(`beatbox.srv.runs.${who}`)}</span>{user && who !== 'update' ? <> {user}</> : null}</dd>
+      {runs.writes && !(reads && service.config.mode === 'folder') ? <><dt>{t('beatbox.srv.fact.writes')}</dt><dd>{runs.writes}</dd></> : null}
+      {reads ? <><dt>{t('beatbox.srv.fact.reads')}</dt><dd>{reads}</dd></> : null}
+    </>
   );
 }

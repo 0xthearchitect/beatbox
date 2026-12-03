@@ -78,7 +78,7 @@ fn a_valid_one_loads_and_round_trips() {
 #[test]
 fn website_offers_three_modes_and_embeds_its_runner() {
     let web = &builtins()[0];
-    assert_eq!(web.version, "5");
+    assert_eq!(web.version, "6");
     assert_eq!(
         web.configuration["mode"].values,
         ["page", "folder", "application"]

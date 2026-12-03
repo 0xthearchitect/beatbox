@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 (2026-12-03)
+
+Programs for each machine, and Servers that keep each service in its lane: limits, a user of its own, copies of its data and Why when it fails.
 
 ### Machines
 
@@ -36,6 +38,20 @@
   listed first.
 - A machine whose network port another program took while it was off gets
   a new one when it starts.
+- Limits for each service: how much memory, processor and programs at
+  once it may use. The machine keeps them, so one service that runs away
+  can't starve the others. A machine that can't keep limits says so
+  instead of starting the service without them.
+- A running service shows what it uses now. One the machine stopped for
+  using all its memory says so, with a button to give it twice as much.
+- Each service runs as a user of its own, and can write only its own
+  data folder. One service can't read or change another's data. A web
+  application gets that folder as DATA_DIR; one that tries to write next
+  to its code is told where it may write. PostgreSQL and nginx keep their
+  usual users. Services made before keep running as they were until you
+  update them.
+- A service with a newer version says so at the top of its panel, with
+  Update next to it.
 
 ## 0.1.4 (2026-11-24)
 

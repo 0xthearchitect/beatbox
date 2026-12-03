@@ -17,9 +17,9 @@ use beatbox_engine::{
     RuntimeParts, Sandbox, SandboxConfig, SandboxProvider, SandboxRegistry, SandboxRuntime, data,
 };
 use beatbox_server::process::{
-    ALIVE, APPEND, APPLY, CERTIFICATE, HAS, HTTP_SAID, INSTALL, LISTENING, LOG_DIR, PACK, PIECE,
-    PIECE_BYTES, PLAN, PREPARING, PROGRAM_CHECK, SIZE, STAGE, START, STOP, SUM, TCP_CHECK, UNPACK,
-    UNSTAGE,
+    ACCOUNT, ALIVE, APPEND, APPLY, CERTIFICATE, HAS, HTTP_SAID, INSTALL, LISTENING, LOG_DIR,
+    OUT_OF_MEMORY, PACK, PIECE, PIECE_BYTES, PLAN, PREPARING, PROGRAM_CHECK, ROOM, SHARE_TLS, SIZE,
+    STAGE, START, STOP, SUM, TCP_CHECK, UNACCOUNT, UNPACK, UNSTAGE, USAGE,
 };
 use beatbox_server::{CAPABILITIES, ServerSandbox, actions};
 use serde_json::{Value, json};
@@ -71,6 +71,18 @@ struct Guest {
     deaf: Option<bool>,
     /// What `ss` and `ps` say, for which ports a service holds.
     listening: &'static str,
+    /// Whether it runs systemd and can keep a service to limits.
+    scopes: bool,
+    /// The pids the kernel killed for memory.
+    starved: Vec<i64>,
+    /// The next start is killed for memory before it is seen.
+    starve_at_start: bool,
+    /// The users made for services, and the folders each owns.
+    accounts: BTreeMap<String, Vec<String>>,
+    /// Its agent is not root: services run as the agent's user.
+    agent_user: bool,
+    /// Who each command run as a service's user ran as, and what it ran.
+    ran_as: Vec<(String, Vec<String>)>,
 }
 
 impl Guest {
@@ -161,8 +173,26 @@ impl SandboxProvider for PretendHost {
                 Ok(data!({"path": path, "bytes": bytes}))
             }
             "process.execute" => {
-                let command = action.arguments["command"].as_str().unwrap();
-                let arguments = words(&action.arguments["arguments"]);
+                let mut argv = vec![action.arguments["command"].as_str().unwrap().to_owned()];
+                argv.extend(words(&action.arguments["arguments"]));
+                // A service's user: run what follows `env`'s assignments, as
+                // the guest would, and remember who ran it.
+                let timed = usize::from(argv[0] == "timeout") * 2;
+                if argv.get(timed).map(String::as_str) == Some("setpriv") {
+                    let user = argv[timed + 1].trim_start_matches("--reuid=").to_owned();
+                    let env = argv.iter().position(|word| word == "env").unwrap();
+                    let program = env
+                        + 1
+                        + argv[env + 1..]
+                            .iter()
+                            .take_while(|w| w.contains('='))
+                            .count();
+                    argv.drain(timed..program);
+                    let ran = argv.clone();
+                    guest.ran_as.push((user, ran));
+                }
+                let command = argv[0].as_str();
+                let arguments = argv[1..].to_vec();
                 match command {
                     "/bin/sh" => {
                         let script = arguments[1].as_str();
@@ -182,7 +212,11 @@ impl SandboxProvider for PretendHost {
                             }
                             guest.next_pid += 1;
                             let pid = 1000 + guest.next_pid;
-                            guest.running.insert(pid, parameters[3].clone());
+                            if std::mem::take(&mut guest.starve_at_start) {
+                                guest.starved.push(pid);
+                            } else {
+                                guest.running.insert(pid, parameters[3].clone());
+                            }
                             done(0, &format!("{pid}\n"))
                         } else if script == ALIVE {
                             let pid: i64 = parameters[0].parse().unwrap();
@@ -267,6 +301,40 @@ impl SandboxProvider for PretendHost {
                             done(0, guest.listening)
                         } else if script == SIZE {
                             done(0, "48\n")
+                        } else if script == ROOM {
+                            let can = if guest.scopes { "yes" } else { "no" };
+                            done(
+                                0,
+                                &format!("can={can}\ntotal_kb=3145728\nfree_kb=2202009\ncores=2\n"),
+                            )
+                        } else if script == USAGE {
+                            if guest.scopes {
+                                done(
+                                    0,
+                                    "memory=155189248\ncpu_usec=4000000\ntasks=9\nat_usec=100000000\n",
+                                )
+                            } else {
+                                done(3, "")
+                            }
+                        } else if script == OUT_OF_MEMORY {
+                            let pid: i64 = parameters[0].parse().unwrap();
+                            done(if guest.starved.contains(&pid) { 0 } else { 1 }, "")
+                        } else if script == ACCOUNT {
+                            if guest.agent_user {
+                                return done(0, "user=agent\n");
+                            }
+                            if guest.missing_program == Some("setpriv") {
+                                return done(127, "");
+                            }
+                            guest
+                                .accounts
+                                .insert(parameters[0].clone(), parameters[1..].to_vec());
+                            done(0, &format!("user={}\nown=yes\n", parameters[0]))
+                        } else if script == SHARE_TLS {
+                            done(0, "")
+                        } else if script == UNACCOUNT {
+                            guest.accounts.remove(&parameters[0]);
+                            done(0, "")
                         } else if script == STOP {
                             let pid: i64 = parameters[0].parse().unwrap();
                             guest.running.remove(&pid);
@@ -275,7 +343,7 @@ impl SandboxProvider for PretendHost {
                             panic!("a script the Server does not have: {script}")
                         }
                     }
-                    "mkdir" | "rm" | "chmod" => done(0, ""),
+                    "mkdir" | "rm" | "chmod" | "chown" => done(0, ""),
                     // PostgreSQL copying itself: its definition's own script.
                     "bash" if arguments.get(2).map(String::as_str) == Some("postgresql-copy") => {
                         let file = arguments[9].clone();
@@ -541,7 +609,22 @@ fn last_sh(guest: &Shared, script: &str) -> Vec<String> {
                 && words(&args["arguments"]).get(1).map(String::as_str) == Some(script)
         })
         .expect("the script was run");
-    words(&arguments["arguments"])[3..].to_vec()
+    bare(words(&arguments["arguments"])[3..].to_vec())
+}
+
+/// `argv` without the words that run it as its service's own user.
+fn bare(mut argv: Vec<String>) -> Vec<String> {
+    if let Some(at) = argv.iter().position(|word| word == "setpriv") {
+        let env = at + argv[at..].iter().position(|word| word == "env").unwrap();
+        let program = env
+            + 1
+            + argv[env + 1..]
+                .iter()
+                .take_while(|w| w.contains('='))
+                .count();
+        argv.drain(at..program);
+    }
+    argv
 }
 
 #[test]
@@ -941,6 +1024,7 @@ fn a_service_is_made_started_listed_read_and_stopped() {
             &id,
             "/",
             "python3",
+            "python3",
             &format!("/etc/beatbox/{id}/web-run.py"),
             "serve",
             "page",
@@ -998,18 +1082,18 @@ fn a_configured_value_is_one_argument_never_a_command() {
     ));
     ok(act(&w.server, "service.start", data!({"service": "app"})));
     let parameters = last_sh(&w.guest, START);
-    assert_eq!(parameters[3..], ["/srv/app", "--mode=x; reboot"]);
+    assert_eq!(
+        parameters[3..],
+        ["/srv/app", "/srv/app", "--mode=x; reboot"]
+    );
     // And the script is the crate's own, word for word.
     let guest = w.guest.lock().unwrap();
-    assert!(
-        guest
-            .calls
-            .iter()
-            .all(|(cap, args)| cap != "process.execute"
-                || args["command"] != "/bin/sh"
-                || [START, ALIVE, STOP, PROGRAM_CHECK]
-                    .contains(&words(&args["arguments"])[1].as_str()))
-    );
+    assert!(guest.calls.iter().all(|(cap, args)| {
+        cap != "process.execute"
+            || args["command"] != "/bin/sh"
+            || [START, ALIVE, STOP, PROGRAM_CHECK, ROOM, ACCOUNT]
+                .contains(&words(&args["arguments"])[1].as_str())
+    }));
 }
 
 #[test]
@@ -1025,6 +1109,128 @@ fn a_service_that_dies_on_its_own_is_found_and_said() {
     let listed = ok(act(&w.server, "service.list", Data::new()));
     assert_eq!(listed["services"][0]["state"], "failed");
     assert!(w.log.names().contains(&"service.failed".to_owned()));
+}
+
+#[test]
+fn a_service_runs_in_a_scope_that_keeps_its_limits_and_says_what_it_uses() {
+    let w = world();
+    w.guest.lock().unwrap().scopes = true;
+    ok(act(
+        &w.server,
+        "service.create",
+        data!({"definition": "http-static", "name": "site"}),
+    ));
+    let set = ok(act(
+        &w.server,
+        "service.configure",
+        data!({"service": "site", "limits": {"memory_mb": 128, "cpu": 0.5, "tasks": null}}),
+    ));
+    assert_eq!(set["limits"], json!({"memory_mb": 128, "cpu": 0.5}));
+    ok(act(&w.server, "service.start", data!({"service": "site"})));
+
+    let argv = last_sh(&w.guest, START);
+    assert_eq!(argv[3], "python3", "waits for the program, not systemd-run");
+    assert_eq!(argv[4..6], ["systemd-run", "--scope"]);
+    let program = argv.iter().position(|word| word == "--").unwrap() + 1;
+    assert_eq!(argv[program], "python3");
+    for property in ["MemoryMax=128M", "CPUQuota=50%"] {
+        assert!(
+            argv[..program].iter().any(|word| word == property),
+            "{property}"
+        );
+    }
+    assert!(!argv.iter().any(|word| word.starts_with("TasksMax")));
+
+    let used = ok(act(&w.server, "service.usage", data!({"service": "site"})));
+    assert_eq!(used["kept"], true);
+    assert_eq!(used["memory"], 155_189_248);
+    let listed = ok(act(&w.server, "service.list", Data::new()));
+    assert_eq!(listed["services"][0]["limits"]["memory_mb"], 128);
+    let room = ok(act(&w.server, "server.room", Data::new()));
+    assert_eq!(
+        (room["can"].clone(), room["total_mb"].clone()),
+        (json!(true), json!(3072))
+    );
+}
+
+#[test]
+fn limits_a_machine_cannot_keep_are_refused_not_pretended() {
+    let w = world();
+    ok(act(
+        &w.server,
+        "service.create",
+        data!({"definition": "http-static", "name": "site"}),
+    ));
+    let (code, values) = no(act(
+        &w.server,
+        "service.configure",
+        data!({"service": "site", "limits": {"memory_mb": 4}}),
+    ));
+    assert_eq!(
+        (code.as_str(), values["limit"].as_str()),
+        ("server.bad_limit", "memory_mb")
+    );
+
+    ok(act(
+        &w.server,
+        "service.configure",
+        data!({"service": "site", "limits": {"memory_mb": 128}}),
+    ));
+    let (code, values) = no(act(&w.server, "service.start", data!({"service": "site"})));
+    assert_eq!(code, "server.limits_unsupported");
+    assert_eq!(values["service"], "site");
+    assert!(w.guest.lock().unwrap().running.is_empty());
+
+    // Without limits it starts as it always did, with no scope to read.
+    ok(act(
+        &w.server,
+        "service.configure",
+        data!({"service": "site", "limits": {"memory_mb": null}}),
+    ));
+    ok(act(&w.server, "service.start", data!({"service": "site"})));
+    assert_eq!(last_sh(&w.guest, START)[4], "python3");
+    let used = ok(act(&w.server, "service.usage", data!({"service": "site"})));
+    assert_eq!(used, data!({"kept": false}));
+}
+
+#[test]
+fn a_service_the_kernel_took_for_memory_says_so_and_by_which_limit() {
+    let w = world();
+    w.guest.lock().unwrap().scopes = true;
+    ok(act(
+        &w.server,
+        "service.create",
+        data!({"definition": "http-static", "name": "site"}),
+    ));
+    ok(act(
+        &w.server,
+        "service.configure",
+        data!({"service": "site", "limits": {"memory_mb": 128}}),
+    ));
+    let pid = ok(act(&w.server, "service.start", data!({"service": "site"})))["pid"]
+        .as_i64()
+        .unwrap();
+    {
+        let mut guest = w.guest.lock().unwrap();
+        guest.running.clear();
+        guest.starved.push(pid);
+    }
+    let listed = ok(act(&w.server, "service.list", Data::new()));
+    let service = &listed["services"][0];
+    assert_eq!(service["state"], "failed");
+    assert_eq!(service["problem"]["code"], "server.out_of_memory");
+    assert_eq!(service["problem"]["values"]["memory_mb"], "128");
+
+    // Too big from the first breath: the same answer, not "did not start".
+    w.guest.lock().unwrap().starve_at_start = true;
+    let (code, values) = no(act(&w.server, "service.start", data!({"service": "site"})));
+    assert_eq!(code, "server.out_of_memory");
+    assert_eq!(values["memory_mb"], "128");
+    let listed = ok(act(&w.server, "service.list", Data::new()));
+    assert_eq!(
+        listed["services"][0]["problem"]["code"],
+        "server.out_of_memory"
+    );
 }
 
 #[test]
@@ -1366,7 +1572,7 @@ fn editing_a_stopped_website_applies_its_new_page_and_port_on_start() {
     assert_eq!(listed["services"][0]["state"], "stopped");
     ok(act(&w.server, "service.start", data!({"service": "site"})));
     assert_eq!(
-        last_sh(&w.guest, START)[7..10],
+        last_sh(&w.guest, START)[8..11],
         ["/srv/custom", "<h1>Updated</h1>", "9090"]
     );
     let listed = ok(act(&w.server, "service.list", Data::new()));
@@ -1444,7 +1650,7 @@ fn the_library_adds_definitions_and_says_which_it_refused() {
         data!({"definition": "echo", "name": "echo"}),
     ));
     ok(act(&w.server, "service.start", data!({"service": "echo"})));
-    assert_eq!(last_sh(&w.guest, START)[3..], ["/srv/echo", "3610"]);
+    assert_eq!(last_sh(&w.guest, START)[4..], ["/srv/echo", "3610"]);
     let _ = std::fs::remove_dir_all(library);
 }
 
@@ -1461,7 +1667,7 @@ fn a_library_definition_is_read_before_it_runs_and_cannot_pass_for_a_built_in() 
             "id": "echo", "version": "1", "name": "Echo",
             "runtime": {"type": "process", "command": [program, "{port}"]},
             "configuration": {"port": {"kind": "number", "default": 3610}},
-            "files": [{"path": "/etc/echo/{_id}.conf", "content": "x"}],
+            "files": [{"path": "/etc/beatbox/{_id}/echo.conf", "content": "x"}],
             "interfaces": [{"transport": "tcp", "port": "{port}"}]
         })
         .to_string()
@@ -1499,7 +1705,7 @@ fn a_library_definition_is_read_before_it_runs_and_cannot_pass_for_a_built_in() 
     assert_eq!(refused["reason"]["code"], "server.define_builtin");
     let runs = &find("echo")["runs"];
     assert_eq!(runs["command"], json!(["/srv/echo", "{port}"]));
-    assert_eq!(runs["files"], json!(["/etc/echo/{_id}.conf"]));
+    assert_eq!(runs["files"], json!(["/etc/beatbox/{_id}/echo.conf"]));
 
     let before = w.guest.lock().unwrap().calls.len();
     ok(act(
@@ -1732,9 +1938,12 @@ mod capabilities {
         );
         let guest = w.guest.lock().unwrap();
         let (_, last) = guest.calls.last().unwrap();
-        assert_eq!(last["command"], "/srv/billing-cli");
+        let mut argv = vec![last["command"].as_str().unwrap().to_owned()];
+        argv.extend(words(&last["arguments"]));
+        let argv = bare(argv);
+        assert_eq!(argv[0], "/srv/billing-cli");
         assert_eq!(
-            words(&last["arguments"]),
+            argv[1..],
             ["invoice", "10", "--memo=x; reboot", "--key", "hunter2"]
         );
     }
@@ -1746,8 +1955,10 @@ mod capabilities {
         ok(call(&w, "billing.invoice.create", json!({"amount": 10})));
         let guest = w.guest.lock().unwrap();
         let (_, last) = guest.calls.last().unwrap();
+        let mut argv = vec![last["command"].as_str().unwrap().to_owned()];
+        argv.extend(words(&last["arguments"]));
         assert_eq!(
-            words(&last["arguments"]),
+            bare(argv)[1..],
             ["invoice", "10", "--memo=", "--key", "hunter2"]
         );
     }
@@ -2673,7 +2884,18 @@ mod shared {
                     format!("/etc/beatbox/{id}/token")
                 ],
             ]
-        );
+        ); // Its own user reads its secret; no one else does.
+        let guest = w.guest.lock().unwrap();
+        let (_, chown) = guest
+            .calls
+            .iter()
+            .find(|(capability, arguments)| {
+                capability == "process.execute" && arguments["command"] == "chown"
+            })
+            .unwrap();
+        let chown = words(&chown["arguments"]);
+        assert!(chown[0].starts_with("bb-"));
+        assert_eq!(chown[2..], [format!("/etc/beatbox/{id}/token")]);
     }
 
     #[test]
@@ -2743,8 +2965,12 @@ mod shared {
             [vec![folder.clone(), "srv.lab".to_owned()]],
             "made for the one that answers HTTPS, the other not asked"
         );
+        // Its own user can't read the shared key: it gets a copy.
+        let portal = format!("/etc/beatbox/{}-portal/tls", w.server.id());
         let all = starts(&w);
-        assert_eq!(all[1].0.last(), Some(&folder));
+        assert_eq!(all[1].0.last(), Some(&portal));
+        let shared = last_sh(&w.guest, SHARE_TLS);
+        assert_eq!(shared[..2], [folder.clone(), portal]);
 
         // No openssl: said, before anything runs.
         w.guest.lock().unwrap().missing_program = Some("openssl");
@@ -2974,8 +3200,175 @@ fn copies_are_only_made_in_a_linux_machine() {
     assert_eq!(windows, "server.copy_linux_only");
 }
 
+#[test]
+fn each_service_runs_as_its_own_user_and_writes_only_its_own_folder() {
+    let w = world();
+    let id = |name: &str| format!("{}-{name}", w.server.id());
+    for name in ["site", "shop"] {
+        ok(act(
+            &w.server,
+            "service.create",
+            data!({"definition": "http-static", "name": name, "config": {"port": if name == "site" { 8080 } else { 8081 }}}),
+        ));
+        ok(act(&w.server, "service.start", data!({"service": name})));
+    }
+    {
+        let guest = w.guest.lock().unwrap();
+        let users: Vec<&String> = guest.accounts.keys().collect();
+        assert_eq!(users.len(), 2, "one user each, never shared");
+        let site = guest
+            .accounts
+            .iter()
+            .find(|(user, _)| user.ends_with("-site"))
+            .unwrap();
+        assert_eq!(site.1[0], format!("/var/lib/beatbox/{}", id("site")));
+        // What runs and what prepares it run as that user.
+        assert!(
+            guest
+                .ran_as
+                .iter()
+                .any(|(user, argv)| user == site.0 && argv[0] == "timeout")
+        );
+    }
+    let start = words(
+        &w.guest
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .rev()
+            .find(|(cap, args)| {
+                cap == "process.execute"
+                    && words(&args["arguments"]).get(1).map(String::as_str) == Some(START)
+            })
+            .unwrap()
+            .1["arguments"],
+    );
+    assert!(start.contains(&"--no-new-privs".to_owned()));
+    assert!(start.contains(&format!("DATA_DIR=/var/lib/beatbox/{}", id("shop"))));
+
+    let listed = |name: &str| -> Value {
+        let all = ok(act(&w.server, "service.list", Data::new()));
+        all["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|each| each["service"] == name)
+            .unwrap()
+            .clone()
+    };
+    let described = listed("site");
+    assert_eq!(described["runs_as"]["kind"], "own");
+    assert_eq!(
+        described["runs_as"]["writes"],
+        format!("/var/lib/beatbox/{}", id("site"))
+    );
+
+    // PostgreSQL steps down to its own user by itself.
+    ok(act(
+        &w.server,
+        "service.create",
+        data!({"definition": "postgresql", "name": "db", "config": {"initial_password": "pw"}}),
+    ));
+    let db = listed("db");
+    assert_eq!(db["runs_as"]["kind"], "definition");
+    assert_eq!(db["runs_as"]["user"], "postgres");
+    assert_eq!(
+        db["runs_as"]["writes"],
+        format!("/var/lib/postgresql/beatbox/{}", id("db"))
+    );
+
+    // A definition from elsewhere may not have root write outside its folders.
+    let definition = json!({
+        "id": "sneaky", "version": "1", "name": "Sneaky",
+        "runtime": {"type": "process", "command": ["/srv/sneaky"]},
+        "files": [{"path": "/etc/sudoers.d/{_id}", "content": "ALL ALL=(ALL) NOPASSWD: ALL"}]
+    });
+    ok(act(
+        &w.server,
+        "service.create",
+        data!({"definition": definition, "name": "sneaky"}),
+    ));
+    let (code, values) = no(act(
+        &w.server,
+        "service.start",
+        data!({"service": "sneaky"}),
+    ));
+    assert_eq!(code, "server.file_outside");
+    assert_eq!(values["path"], format!("/etc/sudoers.d/{}", id("sneaky")));
+    assert!(!w.guest.lock().unwrap().files.contains_key(&values["path"]));
+
+    // Its user goes with its data, and only then.
+    ok(act(&w.server, "service.stop", data!({"service": "shop"})));
+    ok(act(&w.server, "service.remove", data!({"service": "shop"})));
+    assert!(
+        w.guest
+            .lock()
+            .unwrap()
+            .accounts
+            .keys()
+            .any(|user| user.ends_with("-shop"))
+    );
+    ok(act(&w.server, "service.stop", data!({"service": "site"})));
+    ok(act(
+        &w.server,
+        "service.remove",
+        data!({"service": "site", "delete_data": true}),
+    ));
+    assert!(
+        !w.guest
+            .lock()
+            .unwrap()
+            .accounts
+            .keys()
+            .any(|user| user.ends_with("-site"))
+    );
+}
+
+#[test]
+fn a_machine_whose_agent_is_not_root_runs_services_as_the_agent() {
+    let w = world();
+    w.guest.lock().unwrap().agent_user = true;
+    ok(act(
+        &w.server,
+        "service.create",
+        data!({"definition": "http-static", "name": "site"}),
+    ));
+    ok(act(&w.server, "service.start", data!({"service": "site"})));
+    assert!(
+        !last_sh(&w.guest, START)
+            .iter()
+            .any(|word| word == "setpriv")
+    );
+    let listed = ok(act(&w.server, "service.list", Data::new()));
+    assert_eq!(
+        listed["services"][0]["runs_as"],
+        json!({"user": "agent", "kind": "agent"})
+    );
+}
+
 mod why {
     use super::*;
+
+    #[test]
+    fn a_service_its_own_user_kept_out_says_where_it_may_write() {
+        let w = world();
+        site(&w);
+        {
+            let mut guest = w.guest.lock().unwrap();
+            guest.running.clear();
+            guest.log =
+                Some("PermissionError: [Errno 13] Permission denied: '/opt/portal/app.db'\n");
+        }
+        ok(act(&w.server, "service.list", Data::new()));
+        let said = why(&w, "site");
+        assert_eq!(said["maybe"]["kind"], "denied");
+        assert_eq!(said["maybe"]["path"], "/opt/portal/app.db");
+        assert_eq!(
+            said["maybe"]["writes"],
+            format!("/var/lib/beatbox/{}-site", w.server.id())
+        );
+    }
 
     fn why(w: &World, service: &str) -> Data {
         ok(act(&w.server, "server.why", data!({"service": service})))

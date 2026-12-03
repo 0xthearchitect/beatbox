@@ -259,7 +259,23 @@ impl ServerSandbox {
                     .and_then(|lines| lines.into_iter().next_back())
                     .map(|line| instance.hide(&self.own.secrets, line))
             };
-            maybe = json!({"kind": "stopped_itself", "problem": instance.problem, "line": line});
+            maybe = match line
+                .as_deref()
+                .filter(|_| instance.own_account())
+                .and_then(denied)
+            {
+                // Its own user met a folder that isn't its own: say where it
+                // may write, not only that it stopped.
+                Some(path) => json!({
+                    "kind": "denied",
+                    "path": path,
+                    "writes": crate::account::data_folder(&instance.id),
+                    "line": line,
+                }),
+                None => {
+                    json!({"kind": "stopped_itself", "problem": instance.problem, "line": line})
+                }
+            };
         }
 
         // The others as last seen: asking each guest again is what a
@@ -300,5 +316,53 @@ impl ServerSandbox {
             };
         }
         Ok(answer(facts, maybe))
+    }
+}
+
+/// The path in a "Permission denied" line, as Python, Node, shells and C
+/// programs print it: `Permission denied: '/x'`, `open '/x'`, `/x: Permission
+/// denied`, relative when the program gave it so. `Some("")` when the line says it but names no path.
+fn denied(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    if !lower.contains("permission denied") && !lower.contains("eacces") {
+        return None;
+    }
+    let quoted = line
+        .split(['\'', '"'])
+        .skip(1)
+        .step_by(2)
+        .find(|piece| !piece.trim().is_empty());
+    let bare = || {
+        line.split_whitespace()
+            .map(|word| word.trim_end_matches([':', ',', ')']))
+            .find(|word| word.starts_with('/'))
+    };
+    Some(quoted.or_else(bare).unwrap_or_default().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::denied;
+
+    #[test]
+    fn a_denied_line_names_its_path_however_it_is_said() {
+        assert_eq!(
+            denied("PermissionError: [Errno 13] Permission denied: '/opt/app/app.db'").as_deref(),
+            Some("/opt/app/app.db")
+        );
+        assert_eq!(
+            denied("Error: EACCES: permission denied, open \"/srv/x.log\"").as_deref(),
+            Some("/srv/x.log")
+        );
+        assert_eq!(
+            denied("sh: 1: /opt/app/run.sh: Permission denied").as_deref(),
+            Some("/opt/app/run.sh")
+        );
+        assert_eq!(
+            denied("PermissionError: [Errno 13] Permission denied: 'app.db'").as_deref(),
+            Some("app.db")
+        );
+        assert_eq!(denied("permission denied").as_deref(), Some(""));
+        assert_eq!(denied("listening on 8080"), None);
     }
 }

@@ -205,10 +205,12 @@ def main():
         root.chmod(0o755)
         (root / 'index.html').write_text(page + '\n', encoding='utf-8')
         (root / 'index.html').chmod(0o644)
-        # Its parents are BeatBox's own; the web account only has to pass
-        # through them (o+x), never list them.
-        for parent in (root.parent, root.parent.parent):
-            parent.chmod(parent.stat().st_mode | 0o001)
+        # Started as root, it serves as the web account, which only has to
+        # pass through BeatBox's folders (o+x), never list them. As its own
+        # user they are its own already.
+        if os.geteuid() == 0:
+            for parent in (root.parent, root.parent.parent):
+                parent.chmod(parent.stat().st_mode | 0o001)
     handler = functools.partial(Files, directory=str(root))
     server = http.server.ThreadingHTTPServer(('0.0.0.0', port), handler)
     if https_port:

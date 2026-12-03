@@ -282,6 +282,8 @@ impl ServerSandbox {
             let mut values = self.run_values(at);
             values.insert("_copy".into(), file.clone());
             let argv: Vec<String> = dump.iter().map(|word| fill(word, &values)).collect();
+            self.account(at)?;
+            let argv = self.as_service(at, &argv);
             let secrets = self.services[at].secrets(&self.own.secrets);
             let answer = process::execute_for(&self.peers, &argv, &secrets, RUN_SECONDS)?;
             if process::exit_code(&answer) != 0 {
@@ -450,6 +452,8 @@ impl ServerSandbox {
             values.insert("_copy".into(), file);
             values.insert("_made_with".into(), made.made_with.clone());
             let argv: Vec<String> = load.iter().map(|word| fill(word, &values)).collect();
+            self.account(at)?;
+            let argv = self.as_service(at, &argv);
             let secrets = self.services[at].secrets(&self.own.secrets);
             let answer = process::execute_for(&self.peers, &argv, &secrets, RUN_SECONDS)?;
             if process::exit_code(&answer) != 0 {

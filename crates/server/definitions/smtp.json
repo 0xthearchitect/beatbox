@@ -1,6 +1,6 @@
 {
   "id": "smtp",
-  "version": "3",
+  "version": "4",
   "name": "Email",
   "description": "Receives lab email over SMTP and shows it in a web inbox. Messages are kept across restarts. Needs Mailpit 1.26.2 or newer in the guest; external delivery is not configured. Can accept any SMTP login, for applications that insist on signing in.",
   "author": "BeatBox",

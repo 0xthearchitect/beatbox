@@ -32,30 +32,93 @@ done
 exit 0"#;
 
 /// Start `"$@"` detached from the agent, its output to `$1/$2.log`, in
-/// directory `$3`, and say its pid. `setsid` in the background of a
-/// non-interactive shell is not a group leader, so it execs: the pid echoed
-/// is the service's own. Until those execs are done the pid still reads as
-/// this shell or `setsid`, and `ALIVE` would call a healthy service dead, so
-/// wait for it, up to two seconds.
+/// directory `$3`, and say its pid; `$4` is the program it becomes, which
+/// `"$@"` may run under `systemd-run`. `setsid` in the background of a
+/// non-interactive shell is not a group leader, so it execs, and so does
+/// `systemd-run --scope`: the pid echoed is the service's own. Until those
+/// execs are done the pid still reads as this shell, `setsid` or
+/// `systemd-run`, and `ALIVE` would call a healthy service dead, so wait for
+/// it, up to two seconds. Only the program's name is compared: `systemd-run`
+/// execs it by its full path.
 pub const START: &str = r#"mkdir -p "$1" || exit 1
 log="$1/$2.log"
 cd "$3" || exit 1
-shift 3
+program=${4##*/}
+shift 4
 setsid "$@" >"$log" 2>&1 </dev/null &
 pid=$!
 i=0
 while [ "$i" -lt 40 ] && kill -0 "$pid" 2>/dev/null \
-  && [ "$(tr '\0' '\n' 2>/dev/null <"/proc/$pid/cmdline" | head -n 1)" != "$1" ]; do
+  && first=$(tr '\0' '\n' 2>/dev/null <"/proc/$pid/cmdline" | head -n 1) \
+  && [ "${first##*/}" != "$program" ]; do
   sleep 0.05
   i=$((i+1))
 done
 echo "$pid""#;
 
 /// Exit 0 when pid `$1` is alive *and* is still `$2` -- a pid handed to
-/// something else since is not the service.
+/// something else since is not the service. By name, as `START` waits.
 pub const ALIVE: &str = r#"kill -0 "$1" 2>/dev/null || exit 1
 first=$(tr '\0' '\n' < "/proc/$1/cmdline" | head -n 1)
-[ "$first" = "$2" ]"#;
+[ "${first##*/}" = "${2##*/}" ]"#;
+
+/// Make the user `$1` if it is not there yet, a system user whose home is
+/// `$2`, and give it `$2` and each folder after, 0700. Says `user=` and
+/// `own=yes`; on a machine whose agent is not root, only `user=` with the
+/// agent's own, and nothing changes. Exit 127 without `setpriv`, 3 when the
+/// user can't be made. `chown -P` never follows a link the service left in
+/// its folder out to something else.
+pub const ACCOUNT: &str = r#"if [ "$(id -u)" != 0 ]; then echo "user=$(id -un)"; exit 0; fi
+command -v setpriv >/dev/null 2>&1 || exit 127
+user=$1
+shift
+getent passwd "$user" >/dev/null 2>&1 \
+  || useradd --system --user-group --no-create-home --home-dir "$1" --shell /usr/sbin/nologin "$user" >/dev/null 2>&1 \
+  || exit 3
+for folder; do
+  mkdir -p "$folder" && chown -R -P "$user:$user" "$folder" && chmod 700 "$folder" || exit 4
+done
+echo "user=$user"
+echo own=yes"#;
+
+/// The shared certificate in `$1`, copied into `$2` for user `$3`, who
+/// can't read the shared key and must not: it is every service's.
+pub const SHARE_TLS: &str = r#"mkdir -p -m 700 "$2" || exit 1
+install -m 600 -o "$3" -g "$3" "$1/key.pem" "$2/key.pem" || exit 1
+install -m 644 -o "$3" -g "$3" "$1/certificate.pem" "$2/certificate.pem""#;
+
+/// Remove user `$1`, made by [`ACCOUNT`], once its data is gone too.
+pub const UNACCOUNT: &str = r#"[ "$(id -u)" = 0 ] || exit 0
+case "$1" in bb-*) ;; *) exit 0;; esac
+getent passwd "$1" >/dev/null 2>&1 && userdel "$1" >/dev/null 2>&1
+exit 0"#;
+
+/// What this machine has for limits, as `key=value` lines: `can=yes` when
+/// it runs systemd on cgroup v2 with the memory controller and this is
+/// root (what a system scope needs to hold a service to its limits), its
+/// memory and what is free of it, in kB, and its cores.
+pub const ROOM: &str = r#"can=no
+[ "$(id -u)" = 0 ] && [ -d /run/systemd/system ] && command -v systemd-run >/dev/null 2>&1 \
+  && grep -qw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null && can=yes
+echo "can=$can"
+sed -n 's/^MemTotal: *\([0-9]*\).*/total_kb=\1/p;s/^MemAvailable: *\([0-9]*\).*/free_kb=\1/p' /proc/meminfo
+echo "cores=$(nproc 2>/dev/null)""#;
+
+/// What pid `$1`'s scope uses now, as `key=value` lines: memory in bytes,
+/// processor time in microseconds, processes, and the machine's uptime in
+/// microseconds to measure the processor against. Exit 3 when the pid is
+/// not in a scope of its own: started before limits, or without systemd.
+pub const USAGE: &str = r#"cg=$(sed -n 's/^0:://p' "/proc/$1/cgroup" 2>/dev/null)
+case "$cg" in *.scope) ;; *) exit 3 ;; esac
+d=/sys/fs/cgroup$cg
+echo "memory=$(cat "$d/memory.current")"
+echo "cpu_usec=$(sed -n 's/^usage_usec //p' "$d/cpu.stat")"
+echo "tasks=$(cat "$d/pids.current")"
+echo "at_usec=$(awk '{printf "%d", $1 * 1000000}' /proc/uptime)""#;
+
+/// Exit 0 when the kernel killed pid `$1` for memory: its limit's, or the
+/// whole machine's.
+pub const OUT_OF_MEMORY: &str = r#"dmesg 2>/dev/null | grep -q "of memory: Killed process $1 (""#;
 
 /// Ask pid `$1` to end, give it five seconds, then insist.
 pub const STOP: &str = r#"kill -TERM "$1" 2>/dev/null || exit 0
@@ -550,6 +613,7 @@ pub fn write_files(
     peers: &Peers,
     files: &[(String, String)],
     secrets: &[String],
+    owner: Option<&str>,
 ) -> Result<(), Reason> {
     if files.is_empty() {
         return Ok(());
@@ -580,24 +644,33 @@ pub fn write_files(
         if some.is_empty() {
             continue;
         }
+        let paths: Vec<String> = some.into_iter().map(|(path, _)| path.clone()).collect();
         let mut chmod = vec!["chmod".to_owned(), mode.to_owned(), "--".to_owned()];
-        chmod.extend(some.into_iter().map(|(path, _)| path.clone()));
+        chmod.extend(paths.iter().cloned());
         execute(peers, &chmod, &[])?;
+        // A secret its own user has to read, and no one else.
+        if let (Some(owner), "600") = (owner, mode) {
+            let mut chown = vec!["chown".to_owned(), owner.to_owned(), "--".to_owned()];
+            chown.extend(paths);
+            execute(peers, &chown, &[])?;
+        }
     }
     Ok(())
 }
 
-/// Start `argv` as the service `id`, in `directory`: its pid, or the exit
-/// code and output of a start that did not get as far as one.
+/// Start `argv` as the service `id`, in `directory`, `under` what holds it
+/// to its limits (nothing, or [`crate::limits::Limits::scope`]): its pid,
+/// or the exit code and output of a start that did not get as far as one.
 pub fn start(
     peers: &Peers,
     id: &str,
     directory: &str,
+    under: &[String],
     argv: &[String],
     secrets: &[String],
 ) -> Result<Result<i64, String>, Reason> {
-    let mut parameters = vec![LOG_DIR, id, directory];
-    parameters.extend(argv.iter().map(String::as_str));
+    let mut parameters = vec![LOG_DIR, id, directory, argv[0].as_str()];
+    parameters.extend(under.iter().chain(argv).map(String::as_str));
     let said = sh_concealing(peers, START, &parameters, secrets)?;
     let stdout = said
         .get("stdout")
@@ -618,6 +691,146 @@ pub fn start(
 /// Whether `pid` is alive and is still `program`.
 pub fn alive(peers: &Peers, pid: i64, program: &str) -> Result<bool, Reason> {
     Ok(exit_code(&sh(peers, ALIVE, &[&pid.to_string(), program])?) == 0)
+}
+
+/// What a machine has for limits ([`ROOM`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    /// It can hold a service to limits.
+    pub can: bool,
+    /// Its memory, in MB.
+    pub total_mb: Option<u64>,
+    /// Its memory free now, in MB.
+    pub free_mb: Option<u64>,
+    /// Its processor cores.
+    pub cores: Option<u64>,
+}
+
+/// The number in the `key=` line of `lines`.
+fn number_after(lines: &str, key: &str) -> Option<u64> {
+    lines
+        .lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+        .and_then(|value| value.trim().parse().ok())
+}
+
+/// Service `service`'s account `user` in its machine, made if it is not
+/// there, owning `folders`, the first its home ([`ACCOUNT`]).
+pub fn account(
+    peers: &Peers,
+    service: &str,
+    user: &str,
+    folders: &[String],
+) -> Result<crate::account::Account, Reason> {
+    let mut parameters = vec![user];
+    parameters.extend(folders.iter().map(String::as_str));
+    let said = sh(peers, ACCOUNT, &parameters)?;
+    match exit_code(&said) {
+        0 => {}
+        127 => {
+            return Err(reason!(
+                "server.program_missing",
+                service = service,
+                program = "setpriv"
+            ));
+        }
+        _ => {
+            return Err(reason!(
+                "server.account_failed",
+                service = service,
+                machine = peers.name("host").unwrap_or_default()
+            ));
+        }
+    }
+    let lines = said
+        .get("stdout")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let named = lines
+        .lines()
+        .find_map(|line| line.strip_prefix("user="))
+        .unwrap_or_default();
+    Ok(crate::account::Account {
+        user: named.to_owned(),
+        own: lines.lines().any(|line| line == "own=yes"),
+        home: folders.first().cloned().unwrap_or_default(),
+    })
+}
+
+/// The shared certificate in `from`, given to `user` in `to` ([`SHARE_TLS`]).
+pub fn share_tls(peers: &Peers, from: &str, to: &str, user: &str) -> Result<(), Reason> {
+    match exit_code(&sh(peers, SHARE_TLS, &[from, to, user])?) {
+        0 => Ok(()),
+        _ => Err(reason!("server.tls_failed")),
+    }
+}
+
+/// Remove `user` from its machine ([`UNACCOUNT`]).
+pub fn unaccount(peers: &Peers, user: &str) -> Result<(), Reason> {
+    sh(peers, UNACCOUNT, &[user]).map(|_| ())
+}
+
+/// What this machine has for limits.
+pub fn room(peers: &Peers) -> Result<Room, Reason> {
+    let said = sh(peers, ROOM, &[])?;
+    let lines = said
+        .get("stdout")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let number = |key: &str| number_after(lines, key);
+    Ok(Room {
+        can: lines.lines().any(|line| line == "can=yes"),
+        total_mb: number("total_kb").map(|kb| kb / 1024),
+        free_mb: number("free_kb").map(|kb| kb / 1024),
+        cores: number("cores"),
+    })
+}
+
+/// What a service's scope uses now ([`USAGE`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    /// Memory, in bytes.
+    pub memory: u64,
+    /// Processor time since it started, in microseconds.
+    pub cpu_usec: u64,
+    /// Processes and threads.
+    pub tasks: u64,
+    /// The machine's uptime when this was read, in microseconds.
+    pub at_usec: u64,
+}
+
+/// What `pid` uses, or `None` when it has no scope of its own.
+pub fn usage(peers: &Peers, pid: i64) -> Result<Option<Usage>, Reason> {
+    let said = sh(peers, USAGE, &[&pid.to_string()])?;
+    if exit_code(&said) != 0 {
+        return Ok(None);
+    }
+    let lines = said
+        .get("stdout")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let number = |key: &str| number_after(lines, key);
+    Ok(
+        match (
+            number("memory"),
+            number("cpu_usec"),
+            number("tasks"),
+            number("at_usec"),
+        ) {
+            (Some(memory), Some(cpu_usec), Some(tasks), Some(at_usec)) => Some(Usage {
+                memory,
+                cpu_usec,
+                tasks,
+                at_usec,
+            }),
+            _ => None,
+        },
+    )
+}
+
+/// Whether the kernel killed `pid` for memory.
+pub fn out_of_memory(peers: &Peers, pid: i64) -> Result<bool, Reason> {
+    Ok(exit_code(&sh(peers, OUT_OF_MEMORY, &[&pid.to_string()])?) == 0)
 }
 
 /// End `pid`: asked, then told.

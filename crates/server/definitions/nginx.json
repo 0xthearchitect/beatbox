@@ -4,6 +4,7 @@
   "name": "nginx",
   "description": "Serves a folder, or passes visitors on to a web application, using nginx. Can also answer HTTPS with a self-signed certificate. Requires nginx and Python 3 (and openssl for HTTPS). Validates configuration before starting and keeps PID and logs separate for each instance.",
   "author": "BeatBox",
+  "runs_as": "www-data",
   "runtime": {
     "type": "process",
     "command": [

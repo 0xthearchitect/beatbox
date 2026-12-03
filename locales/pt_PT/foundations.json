@@ -89,5 +89,7 @@
   "beatbox.foundations.menu.ends_failed": "termina a execução, falhada",
   "beatbox.foundations.menu.kind.end": "Fim",
   "beatbox.foundations.menu.check.op": "É",
-  "beatbox.foundations.menu.act.on": "Em"
+  "beatbox.foundations.menu.act.on": "Em",
+  "beatbox.foundations.server_look": "Aspeto do Server",
+  "beatbox.foundations.server_look_note": "Todos os ecrãs do Server são feitos com isto."
 }

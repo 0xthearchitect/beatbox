@@ -17,7 +17,7 @@ export { FilePicker } from './FilePicker';
 export { RenameTitle } from './RenameTitle';
 export { Closing } from './Closing';
 export {
-  Button, CloseButton, IconButton, Info, Pill, Card, Meter, KeyValue, toneInk, toneGround,
+  Button, CloseButton, IconButton, Info, Pill, Card, Meter, KeyValue, Segmented, Usage, toneInk, toneGround,
 } from './primitives';
 export type { Tone } from './primitives';
 export { Wordmark } from './chrome';

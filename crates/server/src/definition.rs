@@ -76,6 +76,11 @@ pub struct Definition {
     /// What it can be asked to do through `service.call`.
     #[serde(default)]
     pub capabilities: Vec<ServiceCapability>,
+    /// The user it steps down to by itself, for a definition that starts as
+    /// root and does: then it gets no user of its own. Heeded only in
+    /// BeatBox's own definitions; one from elsewhere always gets its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_as: Option<String>,
 }
 
 /// The Debian packages that bring a definition's programs.

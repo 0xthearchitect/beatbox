@@ -19,3 +19,9 @@ pub fn builtins() -> Vec<Definition> {
         .map(|text| Definition::parse(text).expect("a built-in definition is valid"))
         .collect()
 }
+
+/// The built-in definition `id` as this build has it, parsed once.
+pub fn current(id: &str) -> Option<&'static Definition> {
+    static ALL: std::sync::OnceLock<Vec<Definition>> = std::sync::OnceLock::new();
+    ALL.get_or_init(builtins).iter().find(|each| each.id == id)
+}

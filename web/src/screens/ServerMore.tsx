@@ -460,7 +460,7 @@ function Kind({ srv, definition, check, machine, onUse }: {
       <p className="bb-srv-kindabout" title={aboutOf(definition, definition.id)}>{aboutOf(definition, definition.id)}</p>
       {definition.source !== 'builtin' && definition.runs?.command ? (
         <>
-          <small className="bb-faint">{t('beatbox.srv.lib.as_root')}</small>
+          <small className="bb-faint">{t('beatbox.srv.lib.runs')}</small>
           <code className="bb-srv-kindcode">{argvText(definition.runs.command)}</code>
         </>
       ) : null}

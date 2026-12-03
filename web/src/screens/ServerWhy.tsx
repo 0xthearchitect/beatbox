@@ -7,6 +7,7 @@ import { navigate } from '../router';
 import { act, bag, rows, text, useOthers, type Server, type Service } from './Server';
 import { fromLight, useSources, type Source } from './ServerMore';
 import { clock } from './MachineParts';
+import { limitsArgument, raisedMemory, type Limits } from './ServerLimits';
 
 /**
  * Why a service does not answer. "Seen" is what the Server measured just
@@ -15,7 +16,7 @@ import { clock } from './MachineParts';
  */
 
 interface Fact { fact: string; ok: boolean; port?: number; code?: number | null; missing?: string[]; service?: string; state?: string; problem?: unknown }
-interface Maybe { kind: string; port?: number; ports?: number[]; other?: string; definition?: string; word?: string | null; line?: string | null; problem?: unknown }
+interface Maybe { kind: string; port?: number; ports?: number[]; other?: string; definition?: string; word?: string | null; line?: string | null; problem?: unknown; path?: string; writes?: string }
 interface Why { at: number; facts: Fact[]; maybe: Maybe | null }
 interface Entry { at: number; name: string; service: string; to: string; again: boolean; role: string; sandbox: string; state: string; attempt: number; first: boolean }
 
@@ -134,6 +135,10 @@ function maybeWords(maybe: Maybe, why: Why, service: string, machine: string, se
       return { seen: true, tone: 'rose', head: t('beatbox.srv.why.maybe.stopped', { service }),
         line: maybe.line ? t('beatbox.srv.why.maybe.last_line', { line: maybe.line })
           : maybe.problem ? say(maybe.problem as never, text(bag(maybe.problem).code)) : '' };
+    case 'denied':
+      return { seen: true, tone: 'rose', head: t('beatbox.srv.why.maybe.denied', { service }),
+        line: maybe.path ? t('beatbox.srv.why.maybe.denied_tried', { path: maybe.path, writes: text(maybe.writes) })
+          : t('beatbox.srv.why.maybe.denied_only', { writes: text(maybe.writes) }) };
     case 'elsewhere':
       return { seen: true, tone: 'amber', head: t('beatbox.srv.why.maybe.deaf', { port: maybe.port ?? '' }),
         line: t('beatbox.srv.why.maybe.elsewhere', { service, ports: (maybe.ports ?? []).join(', ') }) };
@@ -191,14 +196,17 @@ export function Why({ srv, service, kind, machine, lines, onOpen, onEdit }: {
     } catch (error) { setDoing(fault(error)); }
   }
 
-  async function start(other: string) {
+  async function start(other: string, limits?: Limits) {
     setDoing('');
     try {
+      if (limits) await act(srv.id, 'service.configure', { service: other, limits: limitsArgument(limits) });
       await act(srv.id, 'service.start', { service: other });
       await srv.load();
       await load();
     } catch (error) { setDoing(fault(error)); }
   }
+  // Out of its own memory: starting it as it is would only end the same way.
+  const raised = service.problem?.code === 'server.out_of_memory' ? raisedMemory(service) : undefined;
 
   const others = new Set(why?.facts.filter((fact) => fact.fact === 'other').map((fact) => text(fact.service)));
   const mine = diary.filter((entry) => entry.service === service.name || others.has(entry.service) || entry.name === 'peer' || entry.name === 'beatbox.started')
@@ -242,11 +250,15 @@ export function Why({ srv, service, kind, machine, lines, onOpen, onEdit }: {
           ) : why.maybe.kind === 'stopped_itself' ? (
             <span className="bb-why-acts is-start">
               <Button size="sm" onClick={() => setReading(true)}>{t('beatbox.srv.why.log')}</Button>
-              <Button size="sm" variant="primary" onClick={() => void start(service.name)}>{t('beatbox.srv.do.start')}</Button>
+              {raised ? (
+                <Button size="sm" variant="primary" onClick={() => void start(service.name, { ...service.limits, memory_mb: raised })}>
+                  {t('beatbox.srv.limits.raise', { memory: raised })}
+                </Button>
+              ) : <Button size="sm" variant="primary" onClick={() => void start(service.name)}>{t('beatbox.srv.do.start')}</Button>}
             </span>
           ) : why.maybe.kind === 'elsewhere' ? (
             <span><Button size="sm" variant="primary" onClick={onEdit}>{t('beatbox.srv.why.edit')}</Button></span>
-          ) : why.maybe.kind === 'check_failed' ? (
+          ) : why.maybe.kind === 'check_failed' || why.maybe.kind === 'denied' ? (
             <span><Button size="sm" onClick={() => setReading(true)}>{t('beatbox.srv.why.log')}</Button></span>
           ) : null}
           {doing ? <span className="bb-sbx-no">{doing}</span> : null}

@@ -89,5 +89,7 @@
   "beatbox.foundations.menu.ends_failed": "ends the run, failed",
   "beatbox.foundations.menu.kind.end": "Finish",
   "beatbox.foundations.menu.check.op": "Is",
-  "beatbox.foundations.menu.act.on": "On"
+  "beatbox.foundations.menu.act.on": "On",
+  "beatbox.foundations.server_look": "Server look",
+  "beatbox.foundations.server_look_note": "Every Server screen is made of these."
 }

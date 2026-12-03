@@ -6,7 +6,7 @@ from pathlib import Path
 folder = Path(__file__).resolve().parents[1] / "crates/server/definitions"
 path = folder / "http-static.json"
 definition = json.loads(path.read_text())
-definition["version"] = "5"
+definition["version"] = "6"
 for command in (definition["runtime"]["command"], definition["prepare"]):
     command[-1] = "{_tls}"
 definition["files"][0]["content"] = (folder / "web-run.py").read_text()

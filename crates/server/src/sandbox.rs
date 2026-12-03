@@ -19,7 +19,9 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::account::{self, Account};
 use crate::definition::{Definition, Health, Runtime, SECRET_SHOWN, is_key, shared_secret};
+use crate::limits::Limits;
 use crate::node::{Node, Running, Shared};
 use crate::placeholders::fill;
 use crate::{builtins, internal, process};
@@ -52,6 +54,7 @@ pub const CAPABILITIES: &[&str] = &[
     "service.define",
     "service.depend",
     "service.supervise",
+    "service.usage",
     "server.settings",
     "server.check",
     "server.prepare",
@@ -62,6 +65,7 @@ pub const CAPABILITIES: &[&str] = &[
     "server.copy_delete",
     "server.why",
     "server.diary",
+    "server.room",
     "server.secret.set",
     "server.secret.remove",
 ];
@@ -122,10 +126,15 @@ pub fn actions() -> Vec<ActionSpec> {
             "service.configure",
             vec![
                 need("service", Text),
-                need("config", Object),
+                may("config", Object),
+                may("limits", Object),
                 may("update_definition", Bool),
             ],
-            vec![need("service", Text), need("config", Object)],
+            vec![
+                need("service", Text),
+                need("config", Object),
+                need("limits", Object),
+            ],
         ),
         ActionSpec::new(
             "service.remove",
@@ -197,6 +206,31 @@ pub fn actions() -> Vec<ActionSpec> {
             vec![need("service", Text), need("after", List)],
         ),
         ActionSpec::new("service.supervise", vec![], vec![need("restarted", List)]),
+        // What a running service uses now, read from its scope. Nothing but
+        // `kept` when it has none: it isn't running, or its machine has no
+        // systemd.
+        ActionSpec::new(
+            "service.usage",
+            vec![need("service", Text)],
+            vec![
+                need("kept", Bool),
+                may("memory", Number),
+                may("cpu_usec", Number),
+                may("tasks", Number),
+                may("at_usec", Number),
+            ],
+        ),
+        // What its machine has for limits; empty while the machine is off.
+        ActionSpec::new(
+            "server.room",
+            vec![],
+            vec![
+                may("can", Bool),
+                may("total_mb", Number),
+                may("free_mb", Number),
+                may("cores", Number),
+            ],
+        ),
         ActionSpec::new(
             "server.check",
             vec![may("programs", List)],
@@ -455,6 +489,16 @@ struct Instance {
     /// its processes, so Carry on gives it back without asking anybody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     frozen_with: Option<Wellness>,
+    /// What it may use of its machine.
+    #[serde(default, skip_serializing_if = "is_open")]
+    limits: Limits,
+    /// Who it last ran as, when that is its own account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<Account>,
+}
+
+fn is_open(limits: &Limits) -> bool {
+    !limits.any()
 }
 
 impl Instance {
@@ -505,6 +549,75 @@ impl Instance {
         paths
     }
 
+    /// Whether it gets a user of its own: whatever runs in a machine, but
+    /// BeatBox's own definitions that step down from root by themselves,
+    /// and one made from a built-in older than this build's: its runner may
+    /// not work as an ordinary user, so it runs as it was made until the
+    /// person updates it.
+    fn own_account(&self) -> bool {
+        if self.definition.is_internal() {
+            return false;
+        }
+        if self.source != "builtin" {
+            return true;
+        }
+        crate::builtins::current(&self.definition.id).is_some_and(|current| {
+            current.runs_as.is_none() && current.version == self.definition.version
+        })
+    }
+
+    /// The user it gets ([`account::user_for`]).
+    fn user(&self) -> String {
+        let server = self
+            .id
+            .strip_suffix(&format!("-{}", self.name))
+            .unwrap_or(&self.id);
+        account::user_for(server, &self.name)
+    }
+
+    /// What its account owns: its data folder, its home, and its own
+    /// certificate's folder when it has one.
+    fn account_folders(&self) -> Vec<String> {
+        let mut folders = vec![account::data_folder(&self.id)];
+        if self.definition.uses("_tls") {
+            folders.push(self.values()["_tls"].clone());
+        }
+        folders
+    }
+
+    /// Who it runs as, for its page: `{user, kind, writes}`, `kind` being
+    /// `own`, `definition` (it steps down by itself), `agent` (the
+    /// machine's agent is not root, and neither is it) or `update` (made
+    /// before services had their own, and runs as it was made). Null for
+    /// an internal one.
+    fn runs_as(&self) -> Value {
+        if self.definition.is_internal() {
+            return Value::Null;
+        }
+        if !self.own_account() {
+            let Some(user) = crate::builtins::current(&self.definition.id)
+                .and_then(|current| current.runs_as.clone())
+            else {
+                return json!({"kind": "update"});
+            };
+            let values = self.values();
+            // Its data, not the folder BeatBox writes its files into.
+            let writes = self
+                .definition
+                .own_folders()
+                .iter()
+                .find(|folder| !folder.starts_with("/etc/"))
+                .map(|folder| fill(folder, &values));
+            return json!({"user": user, "kind": "definition", "writes": writes});
+        }
+        match &self.account {
+            Some(account) if !account.own => json!({"user": account.user, "kind": "agent"}),
+            _ => {
+                json!({"user": self.user(), "kind": "own", "writes": account::data_folder(&self.id)})
+            }
+        }
+    }
+
     fn summary(&self, address: Option<&str>) -> Value {
         json!({
             "service": self.name,
@@ -521,6 +634,8 @@ impl Instance {
             "wanted": self.wanted,
             "after": self.after,
             "restarts": self.restarts,
+            "limits": self.limits,
+            "runs_as": self.runs_as(),
         })
     }
 
@@ -789,10 +904,40 @@ impl ServerSandbox {
                 values.insert(key.clone(), known);
             }
         }
-        if let Some(folder) = self.shared_tls() {
+        // Its own account can't read the shared key: it gets a copy in its
+        // own folder instead ([`process::share_tls`]).
+        if let Some(folder) = self.shared_tls()
+            && !instance.own_account()
+        {
             values.insert("_tls".into(), folder);
         }
         values
+    }
+
+    /// Service `at`'s own account in its machine, made if need be, and
+    /// remembered for what runs as it later. None for one that steps down
+    /// from root by itself.
+    pub(crate) fn account(&mut self, at: usize) -> Result<Option<Account>, Reason> {
+        let instance = &self.services[at];
+        if !instance.own_account() {
+            return Ok(None);
+        }
+        let made = process::account(
+            &self.peers,
+            &instance.name,
+            &instance.user(),
+            &instance.account_folders(),
+        )?;
+        self.services[at].account = Some(made.clone());
+        Ok(Some(made))
+    }
+
+    /// `argv` as service `at` runs, as far as it is known who that is.
+    pub(crate) fn as_service(&self, at: usize, argv: &[String]) -> Vec<String> {
+        match &self.services[at].account {
+            Some(account) => account.wrap(argv),
+            None => argv.to_vec(),
+        }
     }
 
     /// Where the shared certificate is in the machine, when there is one:
@@ -1165,6 +1310,8 @@ impl ServerSandbox {
             restarted_at: None,
             seen_in: None,
             frozen_with: None,
+            limits: Limits::default(),
+            account: None,
         };
         let said =
             data!({"service": name, "definition": instance.definition.id, "state": "created"});
@@ -1188,6 +1335,10 @@ impl ServerSandbox {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        let limits = action
+            .argument("limits")
+            .map(Limits::from_value)
+            .transpose()?;
         let mut updated = instance.config.clone();
         updated.extend(given.clone());
         let replacement = if action
@@ -1214,8 +1365,12 @@ impl ServerSandbox {
         }
         let config = definition.configure(&instance.name, &updated)?;
         self.check_shared(&instance.name, &config)?;
-        let keys: Vec<String> = given.keys().cloned().collect();
+        let mut keys: Vec<String> = given.keys().cloned().collect();
         self.services[at].config = config;
+        if let Some(limits) = limits {
+            self.services[at].limits = limits;
+            keys.push("limits".to_owned());
+        }
         if let Some((definition, source)) = replacement {
             self.services[at].definition = definition;
             self.services[at].source = source.to_owned();
@@ -1226,9 +1381,11 @@ impl ServerSandbox {
             "service.configured",
             data!({"service": instance.name, "keys": keys}),
         );
-        Ok(
-            data!({"service": instance.name, "config": instance.definition.masked(&instance.config)}),
-        )
+        Ok(data!({
+            "service": instance.name,
+            "config": instance.definition.masked(&instance.config),
+            "limits": instance.limits,
+        }))
     }
 
     /// Stop it and forget it. Its data where it ran stays, for a service
@@ -1255,6 +1412,11 @@ impl ServerSandbox {
                 ),
                 _ => why,
             })?;
+            // Its user goes with what it owned; kept, a service made again
+            // with the same name picks both up.
+            if self.services[at].own_account() {
+                process::unaccount(&self.peers, &self.services[at].user())?;
+            }
         }
         let gone = self.services.remove(at);
         self.save()?;
@@ -1686,6 +1848,7 @@ impl ServerSandbox {
             }
             Some(Health::Command { command }) => {
                 let argv: Vec<String> = command.iter().map(|w| fill(w, &values)).collect();
+                let argv = self.as_service(at, &argv);
                 process::command_check(&self.peers, &argv, &instance.secrets(&self.own.secrets))?
             }
         };
@@ -2019,14 +2182,36 @@ impl ServerSandbox {
                 .collect::<Vec<_>>()
         });
 
-        process::write_files(&self.peers, &files, &secrets)?;
-        process::require_program(&self.peers, &name, &directory, &argv[0])?;
-        if let Some(folder) = self.shared_tls()
-            && instance.definition.uses("_tls")
-            && instance.definition.answers_https(&values)
+        let https = instance.definition.uses("_tls") && instance.definition.answers_https(&values);
+        let own_tls = values.get("_tls").cloned().unwrap_or_default();
+        let builtin = instance.source == "builtin";
+
+        let account = self.account(at)?;
+        // Root writes these: a definition from elsewhere, whose service gets
+        // a user of its own, writes only into that service's own folders.
+        if !builtin
+            && account.as_ref().is_some_and(|account| account.own)
+            && let Some((path, _)) = files.iter().find(|(path, _)| !account::inside(&id, path))
         {
-            process::certificate(&self.peers, &name, &folder, &self.own.domain)?;
+            return Err(reason!("server.file_outside", service = name, path = path));
         }
+        let owner = account
+            .as_ref()
+            .filter(|account| account.own)
+            .map(|account| account.user.as_str());
+        process::write_files(&self.peers, &files, &secrets, owner)?;
+        process::require_program(&self.peers, &name, &directory, &argv[0])?;
+        let shared = self.shared_tls().filter(|_| https);
+        if let Some(folder) = &shared {
+            process::certificate(&self.peers, &name, folder, &self.own.domain)?;
+        }
+        if let (Some(folder), Some(account)) = (&shared, &account)
+            && account.own
+        {
+            process::share_tls(&self.peers, folder, &own_tls, &account.user)?;
+        }
+        let instance = &self.services[at];
+        let prepare = prepare.map(|command| self.as_service(at, &command));
         if let Some(command) = prepare {
             process::prepare(&self.peers, &name, &command, &secrets).map_err(|mut why| {
                 for value in why.values.values_mut() {
@@ -2040,14 +2225,42 @@ impl ServerSandbox {
                 why
             })?;
         }
-        let started = process::start(&self.peers, &id, &directory, &argv, &secrets)?;
+        // Every service gets a scope where the machine can make one, so what
+        // it uses can be shown; one with limits and no scope is refused, not
+        // started as if it had them.
+        let limits = instance.limits;
+        let mut under = if process::room(&self.peers)?.can {
+            limits.scope(&id)
+        } else if limits.any() {
+            return Err(reason!(
+                "server.limits_unsupported",
+                service = name,
+                machine = self.peers.name("host").unwrap_or_default()
+            ));
+        } else {
+            Vec::new()
+        };
+        // Its account inside its scope: setpriv, like systemd-run, execs.
+        under.extend(self.as_service(at, &[]));
+        let started = process::start(&self.peers, &id, &directory, &under, &argv, &secrets)?;
         let alive = match started {
-            Ok(pid) => process::alive(&self.peers, pid, &argv[0])?.then_some(pid),
+            Ok(pid) if process::alive(&self.peers, pid, &argv[0])? => Some(pid),
+            // Still something, but not the program yet: stopped, or it would
+            // run on with no service to stop it.
+            Ok(pid) => {
+                let _ = process::stop(&self.peers, pid);
+                None
+            }
             Err(_) => None,
         };
         self.discover_host_addresses();
         let address = self.address_of(false);
         let run = self.machine_run();
+        // Too big for its memory from the first breath: gone before it was seen.
+        let starved = match (&started, alive) {
+            (Ok(pid), None) => self.starved(at, *pid),
+            _ => None,
+        };
         let instance = &mut self.services[at];
         match alive {
             Some(pid) => {
@@ -2061,6 +2274,13 @@ impl ServerSandbox {
                 );
                 self.settle(at)?;
                 if self.services[at].state == State::Failed {
+                    if let Some(why) = self.services[at]
+                        .problem
+                        .clone()
+                        .filter(|why| why.code.contains("out_of_memory"))
+                    {
+                        return Err(why);
+                    }
                     let said = self.services[at].hide(
                         &self.own.secrets,
                         process::tail(&self.peers, &id, 20)
@@ -2085,9 +2305,61 @@ impl ServerSandbox {
                 );
                 self.emit("service.failed", data!({"service": name, "log_tail": said}));
                 let _ = self.save();
-                Err(reason!("server.did_not_start", service = name, said = said))
+                Err(starved.unwrap_or_else(|| {
+                    reason!("server.did_not_start", service = name, said = said)
+                }))
             }
         }
+    }
+
+    /// Why pid `pid` of service `at` is gone, when the kernel took it for
+    /// memory: its log can't say so, the kernel's can.
+    fn starved(&self, at: usize, pid: i64) -> Option<Reason> {
+        if !process::out_of_memory(&self.peers, pid).unwrap_or(false) {
+            return None;
+        }
+        let instance = &self.services[at];
+        let service = instance.name.as_str();
+        Some(match instance.limits.memory_mb {
+            Some(mb) => reason!("server.out_of_memory", service = service, memory_mb = mb),
+            None => reason!("server.machine_out_of_memory", service = service),
+        })
+    }
+
+    fn usage(&mut self, action: &Action) -> Result<Data, Reason> {
+        let at = self.find(&text(action, "service"))?;
+        let pid = self.services[at].pid;
+        let (true, Some(pid)) = (self.running(at)?, pid) else {
+            return Ok(data!({"kept": false}));
+        };
+        Ok(match process::usage(&self.peers, pid)? {
+            Some(used) => data!({
+                "kept": true,
+                "memory": used.memory,
+                "cpu_usec": used.cpu_usec,
+                "tasks": used.tasks,
+                "at_usec": used.at_usec,
+            }),
+            None => data!({"kept": false}),
+        })
+    }
+
+    fn room(&mut self) -> Result<Data, Reason> {
+        if !self.host_up() {
+            return Ok(Data::new());
+        }
+        let room = process::room(&self.peers)?;
+        let mut said = data!({"can": room.can});
+        for (key, value) in [
+            ("total_mb", room.total_mb),
+            ("free_mb", room.free_mb),
+            ("cores", room.cores),
+        ] {
+            if let Some(value) = value {
+                said.insert(key.into(), value.into());
+            }
+        }
+        Ok(said)
     }
 
     /// Stop it, if it is running.
@@ -2229,11 +2501,12 @@ impl ServerSandbox {
                 .unwrap_or_default()
                 .join("\n"),
         );
+        let starved = self.starved(at, pid);
         let instance = &mut self.services[at];
         instance.state = State::Failed;
         instance.pid = None;
         // Said on the page too, not only in the history: its log says why.
-        instance.problem = Some(reason!("server.died", service = name));
+        instance.problem = Some(starved.unwrap_or_else(|| reason!("server.died", service = name)));
         self.emit("service.failed", data!({"service": name, "log_tail": said}));
         self.set_health(at, Wellness::Unknown);
         let _ = self.save();
@@ -2305,6 +2578,9 @@ impl ServerSandbox {
             );
         }
         let argv: Vec<String> = run.iter().map(|word| fill(word, &values)).collect();
+        self.account(at)?;
+        let argv = self.as_service(at, &argv);
+        let instance = &self.services[at];
         let said = process::execute(&self.peers, &argv, &instance.secrets(&self.own.secrets))?;
         let mut answer = data!({"service": instance.name, "capability": capability});
         for key in ["exit_code", "stdout", "stderr"] {
@@ -2475,6 +2751,8 @@ impl ServerSandbox {
             "server.preparing" => self.preparing(),
             "server.why" => self.why(action),
             "server.diary" => Ok(self.diary()),
+            "service.usage" => self.usage(action),
+            "server.room" => self.room(),
             "server.copies" => self.copies(action),
             "server.copy" => self.copy(action),
             "server.copy_back" => self.copy_back(action),
