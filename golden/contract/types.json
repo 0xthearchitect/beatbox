@@ -726,7 +726,10 @@
             ]
           }
         }
-      }
+      },
+      "drivenBy": [
+        "sbx-1"
+      ]
     },
     "sparse": {
       "id": "id text",
@@ -800,7 +803,8 @@
             ]
           }
         }
-      }
+      },
+      "drivenBy": []
     }
   },
   "ActionOutcomeView": {

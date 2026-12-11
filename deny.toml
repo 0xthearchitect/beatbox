@@ -78,10 +78,11 @@ allow-wildcard-paths = true
 # Cargo.toml does not draw fails here.
 deny = [
     { crate = "beatbox-reasons", wrappers = ["beatbox-engine", "beatbox-isolation", "beatbox-host", "beatbox-network", "beatbox-server", "beatbox-api"] },
-    { crate = "beatbox-engine", wrappers = ["beatbox-host", "beatbox-network", "beatbox-server", "beatbox-api"] },
+    { crate = "beatbox-engine", wrappers = ["beatbox-host", "beatbox-network", "beatbox-server", "beatbox-environment", "beatbox-api"] },
     { crate = "beatbox-network", wrappers = ["beatbox-api"] },
     { crate = "beatbox-frame", wrappers = ["beatbox-network", "beatbox-server"] },
     { crate = "beatbox-server", wrappers = ["beatbox-api"] },
+    { crate = "beatbox-environment", wrappers = ["beatbox-api"] },
     { crate = "beatbox-isolation", wrappers = ["beatbox-host", "beatbox-api"] },
     { crate = "beatbox-host", wrappers = ["beatbox-api"] },
     { crate = "beatbox-contract", wrappers = ["beatbox-api", "beatboxd"] },

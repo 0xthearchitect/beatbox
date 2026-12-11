@@ -5,6 +5,8 @@
 //! carries `transitions` so the page greys buttons by the runtime's word,
 //! not a second copy of the table.
 
+use std::collections::BTreeMap;
+
 use beatbox_contract::{
     ActionFieldView, ActionOutcomeView, ActionSpecView, ReasonView, SandboxConfigView,
     SandboxEventView, SandboxStateView, SandboxSummary, SandboxTypeView, SandboxView,
@@ -188,6 +190,13 @@ impl Api {
             ));
         };
         if transition == Transition::Start {
+            if let Err(why) = self.environments.may_start(&sandbox.id()) {
+                return Err(ApiFault::because(
+                    "refused",
+                    format!("{} cannot {name}", sandbox.name()),
+                    Some(why),
+                ));
+            }
             recable(&self.runtime, &sandbox);
         }
         match sandbox.apply(transition) {
@@ -316,6 +325,7 @@ impl Api {
                 .iter()
                 .map(|t| t.as_str().to_owned())
                 .collect(),
+            driven_by: driven_by(&config.uses, &config.settings),
             config: SandboxConfigView {
                 r#type: config.type_name().to_owned(),
                 name: config.name.clone(),
@@ -334,6 +344,26 @@ impl Api {
         };
         Ok(to_wire(&view))
     }
+}
+
+/// Who must be on for this sandbox to run: the peers it `uses`, and the
+/// network at the other end of a machine's cable. The cable is the window's
+/// `settings.network.sandbox` (web/src/cable.ts); the host itself reads only
+/// the switch and port.
+pub(crate) fn driven_by(
+    uses: &BTreeMap<String, String>,
+    settings: &Map<String, Value>,
+) -> Vec<String> {
+    let cable = settings
+        .get("network")
+        .and_then(|n| n.get("sandbox"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    let mut ids: Vec<String> = uses.values().cloned().collect();
+    ids.extend(cable.map(str::to_owned));
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 pub(crate) fn outcome_view(outcome: &ActionOutcome) -> ActionOutcomeView {
@@ -391,7 +421,7 @@ fn action_view(spec: &ActionSpec) -> ActionSpecView {
 /// A machine off whose kept UDP port another program took meanwhile gets
 /// another one from its network, or QEMU could not bind it and would not
 /// start. Anything amiss here is left for the start to say.
-fn recable(runtime: &beatbox_engine::SandboxRuntime, machine: &Sandbox) {
+pub(crate) fn recable(runtime: &beatbox_engine::SandboxRuntime, machine: &Sandbox) {
     let config = machine.config();
     let Some(cable) = config.settings.get("network").and_then(Value::as_object) else {
         return;

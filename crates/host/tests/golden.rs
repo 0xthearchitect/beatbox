@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use beatbox_engine::runtime::resources::{CPU, MEMORY};
 use beatbox_engine::{Emitter, EventBus, Resources, SandboxConfig, SandboxIdentity};
-use beatbox_host::{Environment, HostSandbox};
+use beatbox_host::{Computer, HostSandbox};
 use beatbox_isolation::machine::build_command;
 use serde_json::{Value, json};
 use support::{Room, fake_disc, qemu};
@@ -61,12 +61,12 @@ fn every_configuration_becomes_the_machine_the_python_made_of_it() {
         })
     };
 
-    let mut environment = Environment::here();
-    environment.qemu = Arc::new(|| beatbox_isolation::machine::Qemu {
+    let mut computer = Computer::here();
+    computer.qemu = Arc::new(|| beatbox_isolation::machine::Qemu {
         kvm: true,
         ..qemu()
     });
-    environment.display_available = Arc::new(|_| true);
+    computer.display_available = Arc::new(|_| true);
     let host = beatbox_isolation::machine::Qemu {
         kvm: true,
         ..qemu()
@@ -91,7 +91,7 @@ fn every_configuration_becomes_the_machine_the_python_made_of_it() {
             .with_settings(settings);
         let identity = SandboxIdentity::new(&format!("sbx-{:012}", index + 1), "host", case, "1");
         let emitter = Emitter::standalone(&identity.id, Arc::new(EventBus::default()));
-        let provider = HostSandbox::new(identity, config, emitter, environment.clone());
+        let provider = HostSandbox::new(identity, config, emitter, computer.clone());
         // The overlay create() would have made, put there after the provider
         // is built -- as the recording did.
         let workspace = room.join(&format!("rooms/{case}"));
@@ -106,7 +106,11 @@ fn every_configuration_becomes_the_machine_the_python_made_of_it() {
             .filter(|name| {
                 !matches!(
                     name.as_str(),
-                    "process.shell" | "network.probe" | "snapshot.save_state" | "display.picture"
+                    "process.shell"
+                        | "network.probe"
+                        | "snapshot.save_state"
+                        | "power.shut_down"
+                        | "display.picture"
                 ) && !name.starts_with("programs.")
             })
             .collect();

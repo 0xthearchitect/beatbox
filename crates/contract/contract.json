@@ -184,6 +184,7 @@
       "isolation": "str",
       "capabilities": "str[]",
       "transitions": "str[]",
+      "driven_by": "str[]",
       "config": "SandboxConfigView",
       "state": "SandboxStateView"
     },
@@ -274,6 +275,101 @@
       "last_output": "str",
       "changed_at": "str",
       "last_reason": "ReasonView?"
+    },
+    "EnvironmentPartView": {
+      "id": "str",
+      "name": "str",
+      "type": "str",
+      "lifecycle": "str",
+      "driven_by": "str[]",
+      "memory": "float",
+      "cpu": "float",
+      "note": "ReasonView?",
+      "storage": "float"
+    },
+    "EnvironmentLineView": {
+      "at": "str",
+      "reason": "ReasonView"
+    },
+    "EnvironmentView": {
+      "id": "str",
+      "name": "str",
+      "parts": "EnvironmentPartView[]",
+      "busy": "str",
+      "lately": "EnvironmentLineView[]",
+      "points": "EnvironmentPointView[]",
+      "steps": "EnvironmentStepView[]",
+      "limits": "EnvironmentLimitsView",
+      "tests": "EnvironmentTestView[]",
+      "checked": "EnvironmentCheckView?"
+    },
+    "EnvironmentCheckView": {
+      "need": "float",
+      "free": "float?"
+    },
+    "EnvironmentLimitsView": {
+      "memory": "float?",
+      "cpu": "float?",
+      "storage": "float?",
+      "computer_memory": "float?",
+      "computer_cores": "float"
+    },
+    "EnvironmentPointView": {
+      "id": "str",
+      "name": "str",
+      "at_ms": "int",
+      "parts": "str[]",
+      "back": "ReasonView[]"
+    },
+    "EnvironmentStepView": {
+      "reason": "ReasonView",
+      "state": "str",
+      "why": "ReasonView?"
+    },
+    "DiskFreeView": {
+      "free_bytes": "int?"
+    },
+    "EnvironmentTestView": {
+      "id": "str",
+      "name": "str",
+      "steps": "any",
+      "stop_if": "any",
+      "watch": "str[]",
+      "point_first": "bool",
+      "should": "any",
+      "last": "EnvironmentRunView?",
+      "runs": "EnvironmentRunBriefView[]"
+    },
+    "EnvironmentRunView": {
+      "state": "str",
+      "at_ms": "int",
+      "seconds": "int",
+      "total": "int",
+      "steps": "EnvironmentStepView[]",
+      "samples": "any",
+      "events": "EnvironmentEventView[]",
+      "found": "ReasonView?",
+      "fix": "any",
+      "highest": "any",
+      "point": "str?",
+      "checks": "any",
+      "verdict": "str?",
+      "config": "any"
+    },
+    "EnvironmentRunBriefView": {
+      "at_ms": "int",
+      "state": "str",
+      "verdict": "str?",
+      "passed": "int",
+      "checks": "int"
+    },
+    "EnvironmentConfigView": {
+      "values": "any"
+    },
+    "EnvironmentEventView": {
+      "at": "int",
+      "tone": "str",
+      "reason": "ReasonView"
     }
   },
   "actions": {
@@ -677,6 +773,188 @@
       "response": "WatcherView[]",
       "mutates": true,
       "answered_by": "daemon"
+    },
+    "environment.list": {
+      "summary": "Every Environment: its parts drivers first, each part's state, what it is doing and what happened lately.",
+      "payload": {},
+      "response": "EnvironmentView[]",
+      "answered_by": "daemon"
+    },
+    "environment.create": {
+      "summary": "A new Environment made of these sandboxes. Refused when a part needs one left out, or already belongs to another.",
+      "payload": {
+        "name": "str",
+        "parts": "str[]"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.rename": {
+      "summary": "Call an Environment something else.",
+      "payload": {
+        "id": "str",
+        "name": "str"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.parts": {
+      "summary": "Change which sandboxes an Environment is made of. Nothing is started, stopped or deleted.",
+      "payload": {
+        "id": "str",
+        "parts": "str[]"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.destroy": {
+      "summary": "Forget an Environment. Its parts stay as they are. Answers with the rest.",
+      "payload": {
+        "id": "str"
+      },
+      "response": "EnvironmentView[]",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.start": {
+      "summary": "Start every part that is off, drivers first, except those in `leave_off` and what they drive. Refused before anything starts when it does not fit. Answers at once; the steps arrive as `environment` events.",
+      "payload": {
+        "id": "str",
+        "leave_off": "str[]"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.stop": {
+      "summary": "Stop every part that is on, what is driven before what drives it. A machine is asked to shut down and waited for; after a minute its note says so, and the same call with `part` answers: `switch_off` true switches it off now, false waits longer. Answers at once; the steps arrive as `environment` events.",
+      "payload": {
+        "id": "str",
+        "part": "str?",
+        "switch_off": "bool?"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.limits": {
+      "summary": "Set how much the whole Environment may use: memory and disk in MiB, processor in cores; a kind left out has no limit. Checked against what each part may use, before anything starts. Refused below what is on now.",
+      "payload": {
+        "id": "str",
+        "memory": "float?",
+        "cpu": "float?",
+        "storage": "float?"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.point.save": {
+      "summary": "Save a point of the whole Environment: each network as it is, each running machine as it is now, and a copy of each Server's data. Parts that are off, and those in `leave_out`, stay as they are. Answers at once; the steps arrive as `environment` events.",
+      "payload": {
+        "id": "str",
+        "name": "str",
+        "leave_out": "str[]"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.point.restore": {
+      "summary": "Go back to a point: stop the Servers, put the networks and machines back, start again what was on, then put back the copies. Answers at once; the steps arrive as `environment` events.",
+      "payload": {
+        "id": "str",
+        "point": "str"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.point.remove": {
+      "summary": "Forget a point and what it kept. A machine that is off keeps its part until it next starts.",
+      "payload": {
+        "id": "str",
+        "point": "str"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "storage.free": {
+      "summary": "How much room is left on the disk BeatBox keeps its machines on.",
+      "payload": {},
+      "response": "DiskFreeView",
+      "answered_by": "daemon"
+    },
+    "environment.test.save": {
+      "summary": "Keep a test: its steps as `{kind, ...}` (load, cable, cut, block, name, stop, fill, off, memory, keep), what should happen (rate, fast, memory, up), when to stop early, what to watch and whether a point is saved first. A test with no `id` is new. Refused when a step names nothing in the Environment.",
+      "payload": {
+        "id": "str",
+        "test": "any"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.test.remove": {
+      "summary": "Forget a test and its runs.",
+      "payload": {
+        "id": "str",
+        "test": "str"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.test.run": {
+      "summary": "Run a test: a point first when it asks for one, then its steps, watched every second. Whatever it changed is put back at the end, however it ends. Answers at once; the run arrives as `environment` events.",
+      "payload": {
+        "id": "str",
+        "test": "str"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.test.stop": {
+      "summary": "Stop the test that is running; what it changed is put back.",
+      "payload": {
+        "id": "str"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.test.run_all": {
+      "summary": "Run every test of the Environment, one after another, until one is stopped. Answers at once; the runs arrive as `environment` events.",
+      "payload": {
+        "id": "str"
+      },
+      "response": "EnvironmentView",
+      "mutates": true,
+      "answered_by": "daemon"
+    },
+    "environment.test.runs": {
+      "summary": "A test's kept runs, newest first, each with what the Environment was set to when it began.",
+      "payload": {
+        "id": "str",
+        "test": "str"
+      },
+      "response": "EnvironmentRunView[]",
+      "mutates": false,
+      "answered_by": "daemon"
+    },
+    "environment.test.config": {
+      "summary": "What the Environment is set to now, in the shape a run keeps it, to see what changed since a run.",
+      "payload": {
+        "id": "str"
+      },
+      "response": "EnvironmentConfigView",
+      "mutates": false,
+      "answered_by": "daemon"
     }
   },
   "events": {
@@ -698,6 +976,11 @@
     "sandbox": {
       "summary": "A sandbox said something: a lifecycle change, an action, or a fact from inside.",
       "payload": "SandboxEventView",
+      "answered_by": "daemon"
+    },
+    "environment": {
+      "summary": "An Environment changed: a step of starting or stopping, a part that stopped with another, its parts or its name.",
+      "payload": "EnvironmentView",
       "answered_by": "daemon"
     }
   }

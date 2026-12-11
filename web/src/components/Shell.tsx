@@ -21,6 +21,8 @@ import { useBuilderTools } from '../builder';
 import { Logo } from './Logo';
 import { Icon } from './Icon';
 import { MachineCrumb, MachineSwitcher } from './MachineSwitcher';
+import { EnvironmentSwitcher } from './EnvironmentSwitcher';
+import { useEnvironments } from '../environments';
 
 /** Rail collapsed or not, kept across launches. */
 const RAIL_KEY = 'beatbox.rail.collapsed';
@@ -57,6 +59,8 @@ export function Shell({ route, children }: { route: RouteDef; children: ReactNod
   const hosts = useChosen('host');
   const networks = useChosen('network');
   const servers = useChosen('server');
+  const environments = useEnvironments();
+  const inEnvironment = route.id.startsWith('environment.');
   const kinded = (key: string) => (key === 'network' ? 'network' : key === 'server' ? 'server' : 'host') as Kind;
   const chosenOf = (key: string) => ({ host: hosts, network: networks, server: servers })[kinded(key)];
   const penIn = Boolean((hosts.machine?.state.facts as Record<string, unknown> | undefined)?.pen);
@@ -67,8 +71,15 @@ export function Shell({ route, children }: { route: RouteDef; children: ReactNod
   // Breadcrumb parent: a sandbox links back, a group is just a heading.
   const parent = kind
     ? { label: t(`beatbox.nav.${kind.key}`), to: kind.options[0]!.path }
+    : inEnvironment ? { label: t('beatbox.nav.environment'), to: 'environment/overview' }
     : nav && nav.section !== 'foot' ? { label: t(`beatbox.section.${nav.section}`), to: null } : null;
-  const page = option ? t(`beatbox.nav.${option.key}`) : nav ? t(`beatbox.nav.${nav.key}`) : '';
+  const page = option ? t(`beatbox.nav.${option.key}`)
+    : route.id === 'environment.add' ? t('beatbox.environment.add_part')
+    : route.id === 'environment.points' ? t('beatbox.nav.points')
+    : route.id === 'environment.limits' ? t('beatbox.nav.limits')
+    : route.id === 'environment.tests' ? t('beatbox.nav.tests')
+    : inEnvironment ? t('beatbox.nav.overview')
+    : nav ? t(`beatbox.nav.${nav.key}`) : '';
 
   const navItems = (section: string) => NAV.filter((entry) => entry.section === section).map((entry) => (
     <SidebarMenuItem key={entry.key}>
@@ -102,6 +113,65 @@ export function Shell({ route, children }: { route: RouteDef; children: ReactNod
         </SidebarHeader>
 
         <SidebarContent>
+          {/* Above the sandboxes: an Environment is made of them. */}
+          <SidebarGroup>
+            <SidebarGroupLabel>{t('beatbox.nav.environment')}</SidebarGroupLabel>
+            <SidebarMenu>
+              {open ? (
+                <SidebarMenuItem>
+                  <div className="px-2">
+                    <EnvironmentSwitcher list={environments.list} chosen={environments.chosen} choose={environments.choose} />
+                  </div>
+                  {environments.list?.length ? (
+                    <SidebarMenuSub>
+                      <SidebarMenuSubItem>
+                        <SidebarMenuSubButton asChild>
+                          <a href={href('environment/overview')} style={{ textDecoration: 'none' }}
+                             aria-current={route.id === 'environment.overview' || route.id === 'environment.add' ? 'page' : undefined}>
+                            <span>{t('beatbox.nav.overview')}</span>
+                          </a>
+                        </SidebarMenuSubButton>
+                      </SidebarMenuSubItem>
+                      <SidebarMenuSubItem>
+                        <SidebarMenuSubButton asChild>
+                          <a href={href('environment/limits')} style={{ textDecoration: 'none' }}
+                             aria-current={route.id === 'environment.limits' ? 'page' : undefined}>
+                            <span>{t('beatbox.nav.limits')}</span>
+                          </a>
+                        </SidebarMenuSubButton>
+                      </SidebarMenuSubItem>
+                      <SidebarMenuSubItem>
+                        <SidebarMenuSubButton asChild>
+                          <a href={href('environment/tests')} style={{ textDecoration: 'none' }}
+                             aria-current={route.id === 'environment.tests' ? 'page' : undefined}>
+                            <span>{t('beatbox.nav.tests')}</span>
+                          </a>
+                        </SidebarMenuSubButton>
+                      </SidebarMenuSubItem>
+                      <SidebarMenuSubItem>
+                        <SidebarMenuSubButton asChild>
+                          <a href={href('environment/points')} style={{ textDecoration: 'none' }}
+                             aria-current={route.id === 'environment.points' ? 'page' : undefined}>
+                            <span>{t('beatbox.nav.points')}</span>
+                          </a>
+                        </SidebarMenuSubButton>
+                      </SidebarMenuSubItem>
+                    </SidebarMenuSub>
+                  ) : null}
+                </SidebarMenuItem>
+              ) : (
+                <SidebarMenuItem>
+                  <SidebarMenuButton asChild tooltip={t('beatbox.nav.environment')}>
+                    <a href={href('environment/overview')} style={{ textDecoration: 'none' }}>
+                      <Icon name="sandbox" size="sm" />
+                      <span>{t('beatbox.nav.environment')}</span>
+                    </a>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
+            </SidebarMenu>
+          </SidebarGroup>
+
           <SidebarGroup>
             <SidebarGroupLabel>{t('beatbox.nav.sandbox')}</SidebarGroupLabel>
             <SidebarMenu>

@@ -64,6 +64,7 @@ function capabilityLabel(capability: string): string {
     case 'snapshot.delete': return t('beatbox.vocab.cap.snapshot.delete');
     case 'snapshot.list': return t('beatbox.vocab.cap.snapshot.list');
     case 'snapshot.save_state': return t('beatbox.vocab.cap.snapshot.save_state');
+    case 'power.shut_down': return t('beatbox.vocab.cap.power.shut_down');
     case 'media.insert': return t('beatbox.vocab.cap.media.insert');
     case 'media.pen': return t('beatbox.vocab.cap.media.pen');
     case 'media.eject': return t('beatbox.vocab.cap.media.eject');

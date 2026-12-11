@@ -123,6 +123,12 @@ export function Prepare({ srv, service, manual = false, onClose, onChecked }: {
   async function turnOn() {
     setBusy(true);
     try {
+      // Its network first: in an Environment the machine may not start without it.
+      const networkId = text(bag(srv.server?.config.uses).network);
+      const network = networkId ? await call('sandbox.view', { id: networkId }).catch(() => null) : null;
+      if (network && network.state.lifecycle !== 'running') {
+        await call('sandbox.transition', { id: networkId, transition: 'start' });
+      }
       await call('sandbox.transition', { id: hostId, transition: 'start' });
       await look();
       await onChecked();

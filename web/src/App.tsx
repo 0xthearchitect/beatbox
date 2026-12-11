@@ -16,6 +16,11 @@ import { Pen } from './screens/Pen';
 import { Programs } from './screens/Programs';
 import { NetworkFirewall, NetworkFlows, NetworkNames, NetworkOverview, NetworkRouter, NetworkTraffic } from './screens/Network';
 import { ServerServices } from './screens/Server';
+import { EnvironmentOverview } from './screens/Environment';
+import { EnvironmentAdd } from './screens/EnvironmentAdd';
+import { EnvironmentPoints } from './screens/EnvironmentPoints';
+import { EnvironmentLimits } from './screens/EnvironmentLimits';
+import { EnvironmentTests } from './screens/EnvironmentTests';
 import { ServerLibrary, ServerSettings, ServerTry } from './screens/ServerMore';
 
 export function App() {
@@ -37,6 +42,11 @@ export function App() {
     : route.id === 'network.firewall' ? <NetworkFirewall />
     : route.id === 'network.traffic' ? <NetworkTraffic />
     : route.id === 'network.flows' ? <NetworkFlows />
+    : route.id === 'environment.overview' ? <EnvironmentOverview />
+    : route.id === 'environment.add' ? <EnvironmentAdd />
+    : route.id === 'environment.points' ? <EnvironmentPoints />
+    : route.id === 'environment.limits' ? <EnvironmentLimits />
+    : route.id === 'environment.tests' ? <EnvironmentTests />
     : route.id === 'server.services' ? <ServerServices />
     : route.id === 'server.try' ? <ServerTry />
     : route.id === 'server.library' ? <ServerLibrary />

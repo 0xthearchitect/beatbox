@@ -241,6 +241,7 @@
   "beatbox.vocab.cap.nat.add": "Forward a port to a machine",
   "beatbox.vocab.cap.nat.remove": "Take a forward away",
   "beatbox.vocab.cap.snapshot.save_state": "Save its state and switch it off",
+  "beatbox.vocab.cap.power.shut_down": "Ask it to shut down",
   "beatbox.vocab.event.snapshot.state_saved": "Its state was saved",
   "beatbox.vocab.cap.display.picture": "See its screen"
 }

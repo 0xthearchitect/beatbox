@@ -34,6 +34,7 @@ use serde_json::{Map, Value};
 pub mod beatdrop;
 pub mod commands;
 pub mod disks;
+pub mod environments;
 pub mod events;
 pub mod fault;
 pub mod foreign;
@@ -128,6 +129,7 @@ pub struct Api {
     /// Held while a kept list (commands) is read, changed and written.
     keep: Mutex<()>,
     watchers: Arc<watchers::Watchers>,
+    environments: Arc<environments::Conductor>,
 }
 
 impl Api {
@@ -170,7 +172,17 @@ impl Api {
             .expect("* is a pattern");
 
         let watching = watchers::Watchers::open(paths.root.join(watchers::FILE));
+        let conductor = environments::Conductor::new(
+            Arc::clone(&runtime),
+            hub.clone(),
+            paths.root.join(environments::FILE),
+            (
+                guest_tools::folder(&paths.tools, &tools.pinned),
+                tools.pinned.filename.clone(),
+            ),
+        );
         let api = Self {
+            environments: conductor,
             jobs: Jobs::new(hub.clone()),
             keep: Mutex::new(()),
             watchers: watching,
@@ -202,6 +214,7 @@ impl Api {
             // would run every line twice.
             api.watchers.watch(Arc::downgrade(&api.runtime));
             supervise::watch(Arc::downgrade(&api.runtime));
+            api.environments.listen();
         } else {
             log::warn!(
                 "BeatBox: another BeatBox owns {}; this one restores, sweeps and records nothing",
@@ -404,6 +417,25 @@ impl Api {
             "watchers.list" => self.watchers_list(),
             "watchers.save" => self.watchers_save(payload),
             "watchers.forget" => self.watchers_forget(payload),
+            "environment.list" => self.environment_list(),
+            "environment.create" => self.environment_create(payload),
+            "environment.rename" => self.environment_rename(payload),
+            "environment.parts" => self.environment_parts(payload),
+            "environment.destroy" => self.environment_destroy(payload),
+            "environment.start" => self.environment_start(payload),
+            "environment.stop" => self.environment_stop(payload),
+            "environment.point.save" => self.environment_point_save(payload),
+            "environment.point.restore" => self.environment_point_restore(payload),
+            "environment.point.remove" => self.environment_point_remove(payload),
+            "environment.limits" => self.environment_limits(payload),
+            "environment.test.save" => self.environment_test_save(payload),
+            "environment.test.remove" => self.environment_test_remove(payload),
+            "environment.test.run" => self.environment_test_run(payload),
+            "environment.test.stop" => self.environment_test_stop(payload),
+            "environment.test.run_all" => self.environment_test_run_all(payload),
+            "environment.test.runs" => self.environment_test_runs(payload),
+            "environment.test.config" => self.environment_test_config(payload),
+            "storage.free" => Ok(environments::disk_free(&self.paths.root)),
             other => Err(ApiFault::new(
                 "internal",
                 format!("beatboxd has no handler for {other}"),
@@ -427,7 +459,7 @@ pub fn wrong_contract(ours: u32, theirs: u32) -> ApiError {
 
 /// Every action this half answers: what `contract.json` says the daemon
 /// does, checked against [`Api::dispatch`] by the tests.
-pub const HANDLED: [&str; 37] = [
+pub const HANDLED: [&str; 56] = [
     "system.probe",
     "storage.usage",
     "storage.sweep",
@@ -465,4 +497,23 @@ pub const HANDLED: [&str; 37] = [
     "watchers.list",
     "watchers.save",
     "watchers.forget",
+    "environment.list",
+    "environment.create",
+    "environment.rename",
+    "environment.parts",
+    "environment.destroy",
+    "environment.start",
+    "environment.stop",
+    "environment.point.save",
+    "environment.point.restore",
+    "environment.point.remove",
+    "environment.limits",
+    "environment.test.save",
+    "environment.test.remove",
+    "environment.test.run",
+    "environment.test.stop",
+    "environment.test.run_all",
+    "environment.test.runs",
+    "environment.test.config",
+    "storage.free",
 ];

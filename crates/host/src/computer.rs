@@ -1,6 +1,6 @@
 //! What a host sandbox asks of the computer it runs on, handed in.
 //!
-//! Built once from the real computer ([`Environment::here`]) and swapped
+//! Built once from the real computer ([`Computer::here`]) and swapped
 //! piece by piece in tests: a display that's there, memory that isn't, an
 //! agent that answers.
 
@@ -117,7 +117,7 @@ pub type ConnectAgent =
 
 /// Everything a host sandbox asks of this computer.
 #[derive(Clone)]
-pub struct Environment {
+pub struct Computer {
     /// Where QEMU is and what accelerates it. Asked at every argv build.
     pub qemu: Arc<dyn Fn() -> Qemu + Send + Sync>,
     /// Whether this QEMU can serve BeatBox's VNC WebSocket display.
@@ -140,7 +140,7 @@ pub struct Environment {
     pub uefi: FindUefi,
 }
 
-impl Environment {
+impl Computer {
     /// This computer, as it is.
     pub fn here() -> Self {
         Self {

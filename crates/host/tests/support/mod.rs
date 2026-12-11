@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use beatbox_engine::{Recorder, RuntimeParts, SandboxRegistry, SandboxRuntime};
-use beatbox_host::{Environment, HostSandbox};
+use beatbox_host::{Computer, HostSandbox};
 use beatbox_isolation::machine::{ISO_MAGIC, ISO_MAGIC_OFFSET, Qemu};
 
 /// A directory for one test to scribble in, removed when it is dropped.
@@ -79,13 +79,11 @@ impl Drop for Guarded {
     }
 }
 
-/// A runtime with the host type in it, asking `environment`, and everything
+/// A runtime with the host type in it, asking `computer`, and everything
 /// recorded.
-pub fn build_with(environment: Environment) -> (Guarded, Recorder) {
+pub fn build_with(computer: Computer) -> (Guarded, Recorder) {
     let mut registry = SandboxRegistry::default();
-    registry
-        .register(HostSandbox::spec_with(environment))
-        .unwrap();
+    registry.register(HostSandbox::spec_with(computer)).unwrap();
     let runtime = SandboxRuntime::new(RuntimeParts {
         registry,
         ..RuntimeParts::default()
@@ -99,9 +97,9 @@ pub fn build_with(environment: Environment) -> (Guarded, Recorder) {
 /// down is given half a second, not a minute: the disks these tests boot hold
 /// no system to hear the power button, and every stop would wait it out.
 pub fn build() -> (Guarded, Recorder) {
-    build_with(Environment {
+    build_with(Computer {
         shutdown_grace: GRACE,
-        ..Environment::here()
+        ..Computer::here()
     })
 }
 
@@ -109,10 +107,10 @@ pub fn build() -> (Guarded, Recorder) {
 pub const GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// This computer, except that it can always show a window.
-pub fn with_a_screen() -> Environment {
-    let mut environment = Environment::here();
-    environment.display_available = Arc::new(|_| true);
-    environment
+pub fn with_a_screen() -> Computer {
+    let mut computer = Computer::here();
+    computer.display_available = Arc::new(|_| true);
+    computer
 }
 
 /// A QEMU found by its bare name, for building an argv to read.

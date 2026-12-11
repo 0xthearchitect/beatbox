@@ -1,0 +1,13 @@
+[package]
+name = "beatbox-environment"
+description = "Environments: sandboxes that run as one machine, as plans the daemon carries out"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+beatbox-engine.workspace = true
+
+[lints]
+workspace = true

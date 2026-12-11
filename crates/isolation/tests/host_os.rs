@@ -299,6 +299,14 @@ fn meminfo_is_read_in_mebibytes() {
     assert_eq!(host_os::parse_meminfo("nothing"), (None, None));
 }
 
+#[test]
+fn df_free_column_is_read_in_bytes() {
+    let text = "Filesystem     1024-blocks      Used Available Capacity Mounted on\n\
+                /dev/nvme0n1p3   830472192 752890880  35651584      96% /home\n";
+    assert_eq!(host_os::parse_df(text), Some(35_651_584 * 1024));
+    assert_eq!(host_os::parse_df("df: no such file"), None);
+}
+
 /// A backing file named with `\\?\` is one a Windows QEMU can't find.
 #[test]
 fn a_resolved_path_carries_no_verbatim_prefix() {
@@ -319,4 +327,14 @@ fn a_resolved_path_carries_no_verbatim_prefix() {
     let room = support::Room::new("canonical");
     let resolved = host_os::canonical(room.path()).unwrap();
     assert!(!resolved.to_string_lossy().starts_with(r"\\?\"));
+}
+
+#[test]
+fn a_process_memory_and_time_are_read_from_proc() {
+    let status = "Name:\tqemu-system-x86\nVmPeak:\t 9000000 kB\nVmRSS:\t 3025500 kB\n";
+    assert_eq!(host_os::parse_rss_mb(status), Some(3025500.0 / 1024.0));
+    // A name with spaces and brackets must not shift the fields.
+    let stat = "4242 (qemu (sales) x) S 1 4242 4242 0 -1 4194560 100 0 0 0 1234 566 0 0 20 0 9 0";
+    assert_eq!(host_os::parse_cpu_seconds(stat), Some(18.0));
+    assert_eq!(host_os::parse_rss_mb("Name:\tx\n"), None);
 }

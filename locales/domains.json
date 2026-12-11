@@ -42,7 +42,8 @@
     "install",
     "build",
     "display",
-    "tools"
+    "tools",
+    "environment"
   ],
   "host": [
     "host",

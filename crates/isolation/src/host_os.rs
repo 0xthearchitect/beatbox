@@ -218,6 +218,93 @@ pub fn parse_meminfo(text: &str) -> (Option<u64>, Option<u64>) {
     )
 }
 
+// --- disk -------------------------------------------------------------------------
+
+/// Bytes free for this user on the disk that holds `path`, or `None` when it
+/// cannot be read.
+pub fn disk_free_bytes(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        windows::disk_free_bytes(path)
+    }
+    #[cfg(not(windows))]
+    {
+        // POSIX output keeps each disk on one line, in 1024-byte blocks.
+        let answer = command("df").arg("-Pk").arg(path).output().ok()?;
+        parse_df(&String::from_utf8_lossy(&answer.stdout))
+    }
+}
+
+/// `df -Pk`'s free column, in bytes.
+pub fn parse_df(text: &str) -> Option<u64> {
+    let kib: u64 = text
+        .lines()
+        .nth(1)?
+        .split_whitespace()
+        .nth(3)?
+        .parse()
+        .ok()?;
+    Some(kib * 1024)
+}
+
+// --- one process --------------------------------------------------------------------
+
+/// What a process holds in memory now, in MiB, and the processor time it has
+/// had so far, in seconds. `None` for whichever cannot be read.
+pub fn process_usage(pid: u32) -> (Option<f64>, Option<f64>) {
+    #[cfg(windows)]
+    {
+        windows::process_usage(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        (parse_rss_mb(&status), parse_cpu_seconds(&stat))
+    }
+}
+
+/// `VmRSS` from `/proc/<pid>/status`, in MiB.
+pub fn parse_rss_mb(status: &str) -> Option<f64> {
+    let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+    let kib: f64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kib / 1024.0)
+}
+
+/// User and system time from `/proc/<pid>/stat`, in seconds.
+///
+/// `ponytail:` assumes 100 ticks a second, what every Linux BeatBox runs on
+/// gives `getconf CLK_TCK`; read it with `sysconf` if one ever differs.
+pub fn parse_cpu_seconds(stat: &str) -> Option<f64> {
+    // The name in brackets may hold spaces: count fields after its ')'.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let mut fields = rest.split_whitespace();
+    let user: f64 = fields.nth(11)?.parse().ok()?;
+    let system: f64 = fields.next()?.parse().ok()?;
+    Some((user + system) / 100.0)
+}
+
+/// The process whose command line holds `argument` as one of its words.
+/// For a guest this daemon did not start, found by its monitor socket.
+/// Linux only: Windows has no cheap way to read another's command line.
+pub fn pid_with_argument(argument: &str) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        let _ = argument;
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let line = fs::read(entry.path().join("cmdline")).ok()?;
+            line.split(|byte| *byte == 0)
+                .any(|word| word == argument.as_bytes())
+                .then_some(pid)
+        })
+    }
+}
+
 // --- acceleration ------------------------------------------------------------------
 
 /// Whether Windows will run a guest on its own hypervisor: WHPX.
@@ -301,7 +388,46 @@ mod windows {
         fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
         fn LoadLibraryW(name: *const u16) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            created: *mut u64,
+            exited: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            counters: *mut MemoryCounters,
+            size: u32,
+        ) -> i32;
+        fn GetDiskFreeSpaceExW(
+            path: *const u16,
+            free_to_caller: *mut u64,
+            total: *mut u64,
+            free: *mut u64,
+        ) -> i32;
     }
+
+    /// PROCESS_MEMORY_COUNTERS.
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryCounters {
+        size: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged_pool: usize,
+        quota_paged_pool: usize,
+        quota_peak_non_paged_pool: usize,
+        quota_non_paged_pool: usize,
+        page_file: usize,
+        peak_page_file: usize,
+    }
+
+    /// PROCESS_QUERY_LIMITED_INFORMATION: enough for times and memory.
+    const QUERY_LIMITED: u32 = 0x1000;
 
     type GetCapability = unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
 
@@ -367,6 +493,47 @@ mod windows {
             Some(status.available_physical >> 20),
             Some(status.total_physical >> 20),
         )
+    }
+
+    pub(super) fn disk_free_bytes(path: &std::path::Path) -> Option<u64> {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // Safe: `wide` is NUL-terminated and outlives the call; the two
+        // counts it may skip are documented as optional (null).
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(free)
+    }
+
+    pub(super) fn process_usage(pid: u32) -> (Option<f64>, Option<f64>) {
+        // Safe: the handle is checked before use and closed once; each call
+        // gets a buffer of its documented type and true size.
+        unsafe {
+            let process = OpenProcess(QUERY_LIMITED, 0, pid);
+            if process.is_null() {
+                return (None, None);
+            }
+            let mut counters = MemoryCounters {
+                size: std::mem::size_of::<MemoryCounters>() as u32,
+                ..MemoryCounters::default()
+            };
+            let memory = (K32GetProcessMemoryInfo(process, &mut counters, counters.size) != 0)
+                .then(|| counters.working_set as f64 / (1024.0 * 1024.0));
+            let (mut created, mut exited, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
+            // FILETIME counts 100 ns steps.
+            let cpu = (GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user)
+                != 0)
+                .then(|| (kernel + user) as f64 / 10_000_000.0);
+            CloseHandle(process);
+            (memory, cpu)
+        }
     }
 
     pub(super) fn whpx_available() -> bool {

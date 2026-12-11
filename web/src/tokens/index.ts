@@ -48,6 +48,14 @@ export const color = {
 
   /** Darker than any panel, so the terminal reads as a hole. */
   terminal: '#000000',
+
+  /** A test report is a light sheet, to print or keep; the states darkened to read on white. */
+  paper: '#FFFFFF',
+  paperInk: '#141416',
+  paperMuted: '#55555E',
+  paperLine: '#E3E3E8',
+  paperMint: '#0E8A5F',
+  paperRose: '#C8283F',
 } as const;
 
 export type ColorToken = keyof typeof color;
@@ -106,8 +114,8 @@ export const typeScale = {
     use: 'anything written for a person to read',
   },
   label: {
-    family: 'body', size: '11px', weight: 600, leading: 1.4, tracking: '0.13em',
-    use: 'uppercase labels over a group',
+    family: 'body', size: '12.5px', weight: 500, leading: 1.4, tracking: '0',
+    use: 'a short name over a group',
   },
   data: {
     family: 'mono', size: '12.3px', weight: 400, leading: 1.6, tracking: '0',

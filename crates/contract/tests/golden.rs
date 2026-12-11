@@ -143,12 +143,12 @@ fn the_contract_is_what_the_python_answers() {
     assert_eq!(beatbox_contract::CONTRACT_VERSION, 5);
     assert_eq!(
         ACTIONS.len(),
-        48,
+        67,
         "contract.json has a different number of actions"
     );
     assert_eq!(
         EVENTS.len(),
-        4,
+        5,
         "contract.json has a different number of events"
     );
     for spec in ACTIONS {

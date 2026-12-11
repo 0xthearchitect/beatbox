@@ -40,6 +40,7 @@ const ARGUMENTS: Record<string, readonly string[]> = {
   'snapshot.restore': ['name'],
   'snapshot.delete': ['name'],
   'snapshot.save_state': [],
+  'power.shut_down': [],
   'snapshot.list': [],
 };
 

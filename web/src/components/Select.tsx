@@ -51,7 +51,7 @@ function Item({ option }: { option: SelectOption }) {
 }
 
 export function Select({
-  value, options, onChange, label, tiny, disabled, placeholder, style,
+  value, options, onChange, label, tiny, word, disabled, placeholder, style,
 }: {
   value: string;
   options: readonly (SelectOption | SelectGroup)[];
@@ -59,6 +59,8 @@ export function Select({
   /** Accessible name; these usually have no visible label. */
   label: string;
   tiny?: boolean;
+  /** A word in a sentence, underlined, that opens its choices. */
+  word?: boolean;
   disabled?: boolean;
   placeholder?: string;
   style?: CSSProperties;
@@ -69,13 +71,13 @@ export function Select({
   return (
     <S.Root value={match ? inward(match.value) : stale ? value : undefined}
             onValueChange={(next) => onChange(outward(next))} disabled={disabled}>
-      <S.Trigger className={`bb-select${tiny ? ' bb-select--tiny' : ''}`} aria-label={label} style={style}>
+      <S.Trigger className={word ? 'bb-word' : `bb-select${tiny ? ' bb-select--tiny' : ''}`} aria-label={label} style={style}>
         {match?.glyph ? <span className="bb-menu-glyph">{match.glyph}</span> : null}
         <span className={`bb-select-value${match || stale ? '' : ' bb-select-value--empty'}${match?.label ? ' bb-select-value--words' : ''}`}>
           <S.Value placeholder={placeholder ?? '—'}>{match ? match.label ?? match.value : value}</S.Value>
         </span>
         {stale ? <span className="bb-select-stale">⚠</span> : null}
-        <S.Icon className="bb-select-chevron"><ChevronsUpDown size={14} /></S.Icon>
+        {word ? null : <S.Icon className="bb-select-chevron"><ChevronsUpDown size={14} /></S.Icon>}
       </S.Trigger>
       <S.Portal>
         <S.Content className="bb-menu-content" position="popper" sideOffset={6} align="start" collisionPadding={8}>

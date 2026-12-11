@@ -374,16 +374,12 @@ mod spec_tests {
         _room: Room,
     }
 
-    fn make_with(
-        environment: beatbox_host::Environment,
-        resources: Resources,
-        extra: Data,
-    ) -> Made {
+    fn make_with(computer: beatbox_host::Computer, resources: Resources, extra: Data) -> Made {
         let room = Room::new("host");
         let disc = fake_disc(&room.join("installer.iso"));
         let mut settings = data!({"disk": disc, "workspace": room.text("s")});
         settings.extend(extra);
-        let (runtime, _) = build_with(environment);
+        let (runtime, _) = build_with(computer);
         let sandbox = runtime
             .create(host(settings).with_resources(resources))
             .unwrap();
@@ -395,7 +391,7 @@ mod spec_tests {
     }
 
     fn make(resources: Resources, extra: Data) -> Made {
-        make_with(beatbox_host::Environment::here(), resources, extra)
+        make_with(beatbox_host::Computer::here(), resources, extra)
     }
 
     #[test]
@@ -467,13 +463,13 @@ mod spec_tests {
     #[test]
     fn a_host_never_wears_qemus_default_hardware_identity() {
         let made = make(sized(0.0, 0.0), Data::new());
-        let uuid = (beatbox_host::Environment::here().uuid)();
+        let uuid = (beatbox_host::Computer::here().uuid)();
         let command = build_command(&spec_of(&made.sandbox), &qemu(), &uuid).unwrap();
         let given = &command[command.iter().position(|c| c == "-uuid").unwrap() + 1];
         assert_ne!(given, "00000000-0000-0000-0000-000000000000");
         assert_ne!(
             given,
-            &(beatbox_host::Environment::here().uuid)(),
+            &(beatbox_host::Computer::here().uuid)(),
             "and never the same twice"
         );
     }
@@ -492,10 +488,10 @@ mod spec_tests {
     fn a_screen_on_a_qemu_that_cannot_draw_one_is_refused_by_name() {
         let room = Room::new("host");
         let disc = fake_disc(&room.join("installer.iso"));
-        let mut environment = beatbox_host::Environment::here();
-        environment.display_available = Arc::new(|_| false);
-        environment.install_hint = Arc::new(|| "sudo pacman -S qemu-ui-gtk".into());
-        let (runtime, _) = build_with(environment);
+        let mut computer = beatbox_host::Computer::here();
+        computer.display_available = Arc::new(|_| false);
+        computer.install_hint = Arc::new(|| "sudo pacman -S qemu-ui-gtk".into());
+        let (runtime, _) = build_with(computer);
         let made = runtime.create(host(
             data!({"disk": disc, "workspace": room.text("s"), "display": true}),
         ));
@@ -510,9 +506,9 @@ mod spec_tests {
     /// away later with nothing on the screen but "went away".
     #[test]
     fn more_memory_than_the_host_has_free_is_refused_before_booting() {
-        let mut environment = beatbox_host::Environment::here();
-        environment.available_memory_mb = Arc::new(|| Some(4400));
-        let made = make_with(environment, sized(0.0, 4096.0), Data::new());
+        let mut computer = beatbox_host::Computer::here();
+        computer.available_memory_mb = Arc::new(|| Some(4400));
+        let made = make_with(computer, sized(0.0, 4096.0), Data::new());
         let Err(EngineError::Provider(error)) = made.sandbox.start() else {
             panic!("a guest bigger than what is free was started");
         };
@@ -1323,6 +1319,45 @@ mod real_guest_tests {
         assert_eq!(g.sandbox.lifecycle(), Lifecycle::Stopped);
     }
 
+    /// `power.shut_down` only asks, and comes back at once. A guest that
+    /// does not go is the person's to switch off, so the Stop after it
+    /// does not wait out a grace again.
+    #[test]
+    fn asked_to_shut_down_it_keeps_running_and_stop_then_switches_off_at_once() {
+        needs_qemu!();
+        let _one = one_guest_at_a_time();
+        let room = Room::new("guest");
+        let base = empty_disk(&room.join("base.qcow2"));
+        let grace = Duration::from_secs(6);
+        let (runtime, _log) = support::build_with(beatbox_host::Computer {
+            shutdown_grace: grace,
+            ..beatbox_host::Computer::here()
+        });
+        let s = runtime
+            .create(
+                host(data!({"disk": base, "workspace": room.text("sbx")}))
+                    .named("target")
+                    .with_resources(sized(1.0, 256.0)),
+            )
+            .unwrap();
+        s.start().unwrap();
+        let asked = std::time::Instant::now();
+        answered(&s.act("power.shut_down", data!({})).unwrap());
+        assert!(asked.elapsed() < grace / 2, "it waited");
+        assert_eq!(s.refresh().unwrap().lifecycle, Lifecycle::Running);
+
+        let cut = std::time::Instant::now();
+        s.stop().unwrap();
+        assert!(cut.elapsed() < grace / 2, "it waited the grace again");
+        assert_eq!(s.lifecycle(), Lifecycle::Stopped);
+
+        // Started again, a Stop asks first once more.
+        s.start().unwrap();
+        let again = std::time::Instant::now();
+        s.stop().unwrap();
+        assert!(again.elapsed() >= grace, "stopped without asking first");
+    }
+
     #[test]
     fn a_cleanly_stopped_guest_restores_as_stopped_not_running() {
         needs_qemu!();
@@ -1549,9 +1584,9 @@ mod late_agent_tests {
         let counted = Arc::clone(&asked);
         sandbox
             .provider(move |p: &mut HostSandbox| {
-                let environment = p.environment_mut();
-                environment.agent_retry_every = every;
-                environment.connect_agent = Arc::new(move |_: &Path, _| {
+                let computer = p.computer_mut();
+                computer.agent_retry_every = every;
+                computer.connect_agent = Arc::new(move |_: &Path, _| {
                     counted.fetch_add(1, Ordering::Relaxed);
                     Ok(Box::new(Answering) as Box<dyn Agent>)
                 });
@@ -2058,9 +2093,9 @@ mod uefi_tests {
     fn with_no_uefi_firmware_here_the_refusal_says_what_to_install() {
         let room = Room::new("uefi");
         let base = fake_disc(&room.join("installer.iso"));
-        let mut environment = with_a_screen();
-        environment.uefi = Arc::new(|_| None);
-        let (runtime, _) = build_with(environment);
+        let mut computer = with_a_screen();
+        computer.uefi = Arc::new(|_| None);
+        let (runtime, _) = build_with(computer);
         let made = runtime.create(host(
             data!({"disk": base, "workspace": room.text("sbx"), "firmware": "uefi"}),
         ));

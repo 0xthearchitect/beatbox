@@ -110,12 +110,14 @@ export function Info({ text }: { text: string }) {
   );
 }
 
-export function Card({ children, tone, title, note, info, style }: {
+export function Card({ children, tone, title, note, info, action, style }: {
   children: ReactNode;
   tone?: Tone;
   title?: ReactNode;
   note?: ReactNode;
   info?: string;
+  /** A button at the header's end. */
+  action?: ReactNode;
   style?: CSSProperties;
 }) {
   // Tone the header icon and title too: border tint alone was invisible.
@@ -135,6 +137,7 @@ export function Card({ children, tone, title, note, info, style }: {
           <h2 className="bb-panelhd-title">{title}</h2>
           {info ? <Info text={info} /> : null}
           {note ? <span className="bb-note">{note}</span> : null}
+          {action ? <span className="bb-panelhd-act">{action}</span> : null}
         </header>
       ) : null}
       {children}

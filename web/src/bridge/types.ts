@@ -148,6 +148,156 @@ export interface CommandView {
   timeout: number;
 }
 
+/** A sandbox in an Environment, as the conductor sees it. `note` says why it is the way it is. */
+export interface EnvironmentPartView {
+  id: string;
+  name: string;
+  type: string;
+  lifecycle: string;
+  drivenBy: string[];
+  memory: number;
+  cpu: number;
+  /** MiB it holds on disk. */
+  storage: number;
+  note: ReasonView | null;
+}
+
+export interface EnvironmentLineView {
+  at: string;
+  reason: ReasonView;
+}
+
+/** `busy` = `starting`, `stopping`, `saving`, `going_back`, `testing` or empty. Parts come drivers first. */
+export interface EnvironmentView {
+  id: string;
+  name: string;
+  parts: EnvironmentPartView[];
+  busy: string;
+  lately: EnvironmentLineView[];
+  points: EnvironmentPointView[];
+  steps: EnvironmentStepView[];
+  limits: EnvironmentLimitsView;
+  tests: EnvironmentTestView[];
+  /** While it starts. */
+  checked: EnvironmentCheckView | null;
+}
+
+/** A test. `steps`, `stopIf` and `should` are `TestStep[]`, `TestStopIf[]` and `TestShould[]`, in the engine's spelling. `runs` newest first. */
+export interface EnvironmentTestView {
+  id: string;
+  name: string;
+  steps: unknown;
+  stopIf: unknown;
+  watch: string[];
+  pointFirst: boolean;
+  should: unknown;
+  last: EnvironmentRunView | null;
+  runs: EnvironmentRunBriefView[];
+}
+
+/** `state` = `running`, `held`, `found`, `stopped` or `failed`. `samples` is `TestSample[]`; `fix` and `highest` as `TestFix` and `TestHighest`. */
+export interface EnvironmentRunView {
+  state: string;
+  atMs: number;
+  seconds: number;
+  total: number;
+  steps: EnvironmentStepView[];
+  samples: unknown;
+  events: EnvironmentEventView[];
+  found: ReasonView | null;
+  fix: unknown;
+  highest: unknown;
+  point: string | null;
+  checks: unknown;
+  verdict: string | null;
+  config: unknown;
+}
+
+/** A kept run in a list. `verdict` = `pass`, `fail` or null. */
+export interface EnvironmentRunBriefView {
+  atMs: number;
+  state: string;
+  verdict: string | null;
+  passed: number;
+  checks: number;
+}
+
+/** `values` is `TestConfig`. */
+export interface EnvironmentConfigView {
+  values: unknown;
+}
+
+/** `at` in seconds from the start; `tone` = `amber`, `rose` or `plain`. */
+export interface EnvironmentEventView {
+  at: number;
+  tone: string;
+  reason: ReasonView;
+}
+
+/** One step of a test; a service is `<server id>/<service>`. */
+export type TestStep =
+  | { kind: 'load'; from: string; service: string; up_to: number }
+  | { kind: 'cable'; node: string; latency_ms: number; loss_percent: number }
+  | { kind: 'off'; part: string }
+  | { kind: 'memory'; service: string; mb: number }
+  | { kind: 'keep'; seconds: number }
+  | { kind: 'cut'; node: string }
+  | { kind: 'block'; node: string; port: number }
+  | { kind: 'name'; name: string }
+  | { kind: 'stop'; service: string }
+  | { kind: 'fill'; part: string; mb: number };
+/** What should happen; judged at the end of a run. */
+export type TestShould =
+  | { kind: 'rate'; service: string; rate: number }
+  | { kind: 'fast'; service: string; ms: number }
+  | { kind: 'memory'; service: string; mb: number }
+  | { kind: 'up'; service: string };
+/** One `TestShould` as a run found it; `got` in its unit. */
+export type TestCheck = { should: TestShould; pass: boolean; got: number | null };
+/** What the Environment was set to, as `kind|name|what` → value. */
+export type TestConfig = Record<string, number | boolean | null>;
+export type TestStopIf = { kind: 'answers'; service: string } | { kind: 'memory'; percent: number };
+/** One second of a run; memory in MB. */
+export type TestSample = { t: number; asked: number; answered: number; ms: number; memory: number | null; services: Record<string, number> };
+/** `firewall` is the network whose Firewall dropped the load. */
+export type TestFix = { service: string; mb: number } | { limits: true } | { firewall: string } | null;
+export type TestHighest = { memory: number | null; limit: number | null; services: { service: string; mb: number; limit: number | null }[] } | null;
+
+/** What the whole Environment may use (MiB, cores; null is no limit), and what this computer has. */
+/** The memory sum a start passed, MiB: what it needs at most and what was free. */
+export interface EnvironmentCheckView {
+  need: number;
+  free: number | null;
+}
+
+export interface EnvironmentLimitsView {
+  memory: number | null;
+  cpu: number | null;
+  storage: number | null;
+  computerMemory: number | null;
+  computerCores: number;
+}
+
+/** A point of the whole Environment: the names of what went in, and the way back to it from now. */
+export interface EnvironmentPointView {
+  id: string;
+  name: string;
+  atMs: number;
+  parts: string[];
+  back: ReasonView[];
+}
+
+/** One step of saving or going back. `state` = `wait`, `doing`, `done` or `no`. */
+export interface EnvironmentStepView {
+  reason: ReasonView;
+  state: string;
+  why: ReasonView | null;
+}
+
+export interface DiskFreeView {
+  freeBytes: number | null;
+}
+
 /** A watcher and its last answer. */
 export interface WatcherView {
   id: string;
@@ -282,6 +432,8 @@ export interface SandboxView {
   isolation: string;
   capabilities: string[];
   transitions: string[];
+  /** The parts that must be on for this one to run: a machine's network, a Server's machine and network. */
+  drivenBy: string[];
   config: SandboxConfigView;
   state: SandboxStateView;
 }
@@ -341,6 +493,25 @@ export interface Api {
   'watchers.list': { payload: NoPayload; response: WatcherView[] };
   'watchers.save': { payload: { watcher: unknown }; response: WatcherView[] };
   'watchers.forget': { payload: { id: string }; response: WatcherView[] };
+  'environment.list': { payload: NoPayload; response: EnvironmentView[] };
+  'environment.create': { payload: { name: string; parts: string[] }; response: EnvironmentView };
+  'environment.rename': { payload: { id: string; name: string }; response: EnvironmentView };
+  'environment.parts': { payload: { id: string; parts: string[] }; response: EnvironmentView };
+  'environment.destroy': { payload: { id: string }; response: EnvironmentView[] };
+  'environment.start': { payload: { id: string; leaveOff: string[] }; response: EnvironmentView };
+  'environment.stop': { payload: { id: string; part: string | null; switchOff: boolean | null }; response: EnvironmentView };
+  'environment.limits': { payload: { id: string; memory: number | null; cpu: number | null; storage: number | null }; response: EnvironmentView };
+  'environment.point.save': { payload: { id: string; name: string; leaveOut: string[] }; response: EnvironmentView };
+  'environment.point.restore': { payload: { id: string; point: string }; response: EnvironmentView };
+  'environment.point.remove': { payload: { id: string; point: string }; response: EnvironmentView };
+  'environment.test.save': { payload: { id: string; test: unknown }; response: EnvironmentView };
+  'environment.test.remove': { payload: { id: string; test: string }; response: EnvironmentView };
+  'environment.test.run': { payload: { id: string; test: string }; response: EnvironmentView };
+  'environment.test.stop': { payload: { id: string }; response: EnvironmentView };
+  'environment.test.run_all': { payload: { id: string }; response: EnvironmentView };
+  'environment.test.runs': { payload: { id: string; test: string }; response: EnvironmentRunView[] };
+  'environment.test.config': { payload: { id: string }; response: EnvironmentConfigView };
+  'storage.free': { payload: NoPayload; response: DiskFreeView };
   'tools.status': { payload: NoPayload; response: GuestToolsView };
   'tools.fetch': { payload: NoPayload; response: Job };
   'tools.insert': { payload: { sandboxId: string }; response: ActionOutcomeView };
@@ -373,6 +544,7 @@ export interface Events {
   'locale': Locale;
   'closing': ClosingView;
   'sandbox': SandboxEventView;
+  'environment': EnvironmentView;
 }
 
 export type EventName = keyof Events;

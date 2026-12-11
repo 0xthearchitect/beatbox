@@ -301,6 +301,9 @@ export function ServerServices() {
   // Which service the Prepare dialog is for, and whether it opens on doing it by hand.
   const [preparing, setPreparing] = useState<{ service: string; manual: boolean } | null>(null);
   const prepare = (service: string, manual = false) => setPreparing({ service, manual });
+  // An Environment that still needs its programs links here with ?prepare=<service>.
+  const askedPrepare = params.get('prepare');
+  useEffect(() => { if (askedPrepare) setPreparing({ service: askedPrepare, manual: false }); }, [askedPrepare]);
   const hostId = text(bag(srv.server?.config.uses).host);
   const hostName = useOthers('host').find((row) => row.id === hostId)?.name ?? '';
   const recipes = useRecipes(hostId);
@@ -327,7 +330,8 @@ export function ServerServices() {
         : <Empty srv={srv} onPick={(definition) => setAdding(definition)} />}
       {adding !== null ? <AddService srv={srv} start={adding} check={checked.check} onClose={closeAdding} /> : null}
       {preparing ? <Prepare srv={srv} service={preparing.service} manual={preparing.manual}
-                            onClose={() => setPreparing(null)} onChecked={checked.recheck} /> : null}
+                            onClose={() => { setPreparing(null); if (askedPrepare) navigate('server/services'); }}
+                            onChecked={checked.recheck} /> : null}
       {programFor ? (
         <AddProgram hostId={hostId} machine={hostName} program={programFor.program}
                     then={{

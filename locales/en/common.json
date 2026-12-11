@@ -55,6 +55,9 @@
   "beatbox.switcher.pen_in": "plugged in",
   "beatbox.nav.network": "Network",
   "beatbox.nav.overview": "Overview",
+  "beatbox.nav.points": "Points",
+  "beatbox.nav.limits": "Limits",
+  "beatbox.nav.tests": "Tests",
   "beatbox.nav.router": "Router",
   "beatbox.nav.firewall": "Firewall",
   "beatbox.nav.traffic": "Traffic",
@@ -80,5 +83,6 @@
   "beatbox.nav.try": "Try it",
   "beatbox.nav.library": "Library",
   "beatbox.nav.names": "Names and addresses",
-  "beatbox.nav.programs": "Programs"
+  "beatbox.nav.programs": "Programs",
+  "beatbox.nav.environment": "Environment"
 }

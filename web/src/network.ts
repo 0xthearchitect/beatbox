@@ -241,6 +241,25 @@ export interface Topo {
 /** A machine and the `device:port` it's plugged into. */
 export interface Plugged { node: string; at: string }
 
+const bagOf = (value: unknown): Record<string, unknown> =>
+  (value && typeof value === 'object' ? value as Record<string, unknown> : {});
+
+/** Topology from a network's facts. */
+export function topoFrom(facts: Record<string, unknown>): Topo {
+  const raw = bagOf(facts.topology);
+  const devices = (Array.isArray(raw.devices) ? raw.devices : []).map(bagOf)
+    .map((d) => ({ name: String(d.name), kind: d.kind === 'switch' ? 'switch' as const : 'router' as const }));
+  const cables = (Array.isArray(raw.cables) ? raw.cables : []).map((c) => [String((c as unknown[])[0]), String((c as unknown[])[1])] as [string, string]);
+  const ports: Record<string, PortMode> = {};
+  for (const [port, mode] of Object.entries(bagOf(raw.ports))) {
+    const m = bagOf(mode);
+    ports[port] = m.mode === 'trunk'
+      ? { mode: 'trunk', native: Number(m.native ?? 1), allowed: (Array.isArray(m.allowed) ? m.allowed : []).map(Number) }
+      : { mode: 'access', vlan: Number(m.vlan ?? 1) };
+  }
+  return { devices: devices.length ? devices : [{ name: 'gw', kind: 'router' }], cables, ports };
+}
+
 export const DEFAULT_MODE: PortMode = { mode: 'access', vlan: 1 };
 
 export const modeOf = (topo: Topo, port: string): PortMode => topo.ports[port] ?? DEFAULT_MODE;

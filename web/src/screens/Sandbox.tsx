@@ -102,6 +102,10 @@ const WHY: Record<string, KeySuffix<'beatbox.plain.why.'>> = {
   'disks.nothing_installed': 'nothing_installed',
   'disks.install_unfinished': 'install_unfinished',
   'beatdrop.copy_failed': 'beatdrop_copy_failed',
+  'environment.driver_off': 'driver_off',
+  'environment.over_memory': 'over_memory',
+  'environment.over_cpu': 'over_cpu',
+  'environment.over_storage': 'over_storage',
 };
 
 /** One refusal in plain words. Values (paths etc.) pass through untouched. */

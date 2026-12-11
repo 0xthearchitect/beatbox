@@ -84,6 +84,7 @@ fn test_envelope_is_json_serialisable() {
         "id" | "sandbox_id" => json!("sbx-nobody"),
         "since" => json!(0),
         "path" => json!("/no/such/disk.vdi"),
+        "test" => json!("test-nobody"),
         other => panic!("no sample for {other}"),
     };
     for spec in ACTIONS
@@ -111,6 +112,21 @@ fn test_every_world_changing_action_is_declared_as_one() {
     assert_eq!(
         declared,
         BTreeSet::from([
+            "environment.create",
+            "environment.destroy",
+            "environment.parts",
+            "environment.rename",
+            "environment.start",
+            "environment.stop",
+            "environment.point.save",
+            "environment.point.restore",
+            "environment.point.remove",
+            "environment.limits",
+            "environment.test.save",
+            "environment.test.remove",
+            "environment.test.run",
+            "environment.test.stop",
+            "environment.test.run_all",
             "system.set_language",
             "system.set_preferences",
             "storage.sweep",

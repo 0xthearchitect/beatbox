@@ -241,6 +241,7 @@
   "beatbox.vocab.cap.nat.add": "Redirecionar uma porta para uma máquina",
   "beatbox.vocab.cap.nat.remove": "Tirar um redirecionamento",
   "beatbox.vocab.cap.snapshot.save_state": "Guardar o estado e desligar",
+  "beatbox.vocab.cap.power.shut_down": "Pedir para desligar",
   "beatbox.vocab.event.snapshot.state_saved": "O estado foi guardado",
   "beatbox.vocab.cap.display.picture": "Ver o ecrã"
 }

@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+Environments: networks, machines and Servers that start, stop, save and
+get tested as one.
+
+### Environments
+
+- A new group in the sidebar, above Sandbox. An Environment is the parts
+  you pick (networks, machines, Servers), and it knows which one stands on
+  which.
+- Start and Stop for the whole: each part in its order, a Server only once
+  its machine answers. Before anything starts it checks the memory, and
+  while it starts it shows that check and how long each part has taken.
+- Stop asks each machine to shut down, as you would. One that doesn't
+  within a minute gets Wait longer, Open the screen and Switch off now.
+- When a part stops on its own, what stands on it stops too, and "What
+  happened" says so, with Start again and Why it stopped.
+- The Overview: memory, processor and disk in use, each part with what it
+  is (its range, its system, its services), Start on a part that is off,
+  and the latest points.
+- Add a part: a new machine, a light PC or a Server, or one you already
+  have. It says whether it still fits in memory.
+- Points: save the whole Environment under one name (networks, machines as
+  they are, and a copy of each Server's data), and go back to it later.
+- Limits for the whole Environment: memory, processor and disk, with what
+  is in use now. A start that would pass them says which machine to leave
+  off.
+- Tests: steps such as Open a service, Slow or Cut a cable, Block a port,
+  Stop a name, Stop a service, Lower a memory, Fill a disk and Switch a
+  part off, run in order. A test says what held, what it found first, and
+  a fix, and puts back what it changed.
+- Two ready to use: Small business (two PCs, a site and its data) and Site
+  with a name. Each builds its network, its machine and its Server on a
+  disk you pick, with a test to run.
+
+### Everywhere
+
+- Checkboxes and choices are BeatBox's own, the same on every page.
+- Small headings and field names are in plain sentence case.
+
 ## 0.1.5 (2026-12-03)
 
 Programs for each machine, and Servers that keep each service in its lane: limits, a user of its own, copies of its data and Why when it fails.

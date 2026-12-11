@@ -11,6 +11,7 @@ beatbox-engine.workspace = true
 beatbox-host.workspace = true
 beatbox-network.workspace = true
 beatbox-server.workspace = true
+beatbox-environment.workspace = true
 beatbox-isolation.workspace = true
 beatbox-contract.workspace = true
 beatbox-reasons.workspace = true

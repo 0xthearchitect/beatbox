@@ -47,8 +47,9 @@ function sized(machine: SandboxView) {
 /**
  * Plug a stopped `machine` into `networkId`, unplugging it first.
  * `at` is a device (`sw1`) or port (`sw1:3`); default is the router's first free port.
+ * `address` asks for that one instead of the next free.
  */
-export async function plug(machine: SandboxView, networkId: string, at?: string): Promise<SandboxView> {
+export async function plug(machine: SandboxView, networkId: string, at?: string, address?: string): Promise<SandboxView> {
   const was = cableOf(machine);
   if (was?.sandbox === networkId) return machine;
   if (was) await release(was);
@@ -61,7 +62,7 @@ export async function plug(machine: SandboxView, networkId: string, at?: string)
   let node = base;
   for (let n = 2; taken.has(node); n += 1) node = `${base.slice(0, 28)}-${n}`;
   const outcome = await call('sandbox.act', {
-    id: networkId, capability: 'network.attach', arguments: at ? { node, at } : { node },
+    id: networkId, capability: 'network.attach', arguments: { node, ...(at ? { at } : {}), ...(address ? { address } : {}) },
   });
   if (!outcome.ok) throw { reason: outcome.reason, message: outcome.capability };
   return call('sandbox.reconfigure', {

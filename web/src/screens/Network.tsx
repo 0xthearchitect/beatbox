@@ -5,9 +5,11 @@ import type { SandboxView } from '../bridge/types';
 import { cableOf, plug, unplug } from '../cable';
 import { TONES, remember, useChosen } from '../chosen';
 import { activeLanguage, fault, say, t, runtimeText } from '../i18n';
+import { rememberEnvironment, useEnvironments } from '../environments';
+import { when } from './EnvironmentPoints';
 import { service, tell, type RawFlow, type Service, type Talk } from '../flows';
 import {
-  EDITOR, OUT_THERE, PRESETS, SERVICES, decide, editorPicture, feel, hits, modeOf, presetOf, reach,
+  EDITOR, OUT_THERE, topoFrom, PRESETS, SERVICES, decide, editorPicture, feel, hits, modeOf, presetOf, reach,
   fits, servedBy, suggestRange, type RouterInfo, vlanOf, vlansIn, type Cable, type RouterNet, type Here, type PortMode, type Rule, type Topo,
   type Dhcp, type DnsRecord, askName, cutBy, missed, missedTried, type Goal,
 } from '../network';
@@ -705,20 +707,7 @@ function useWidth(fallback: number) {
 /** The editor's current selection. */
 type Selection = { kind: 'router' | 'switch' | 'machine'; name: string } | null;
 
-/** Topology from the network's facts. */
-function topoOf(net: Net): Topo {
-  const raw = bag(net.facts.topology);
-  const devices = rows(raw.devices).map((d) => ({ name: String(d.name), kind: d.kind === 'switch' ? 'switch' as const : 'router' as const }));
-  const cables = (Array.isArray(raw.cables) ? raw.cables : []).map((c) => [String((c as unknown[])[0]), String((c as unknown[])[1])] as [string, string]);
-  const ports: Record<string, PortMode> = {};
-  for (const [port, mode] of Object.entries(bag(raw.ports))) {
-    const m = bag(mode);
-    ports[port] = m.mode === 'trunk'
-      ? { mode: 'trunk', native: Number(m.native ?? 1), allowed: (Array.isArray(m.allowed) ? m.allowed : []).map(Number) }
-      : { mode: 'access', vlan: Number(m.vlan ?? 1) };
-  }
-  return { devices: devices.length ? devices : [{ name: 'gw', kind: 'router' }], cables, ports };
-}
+const topoOf = (net: Net): Topo => topoFrom(net.facts);
 
 /** VLAN colours (VLAN 1 has none). Always shown with the number, never colour alone. */
 const VLAN_COLOURS = ['--bb-color-violet', '--bb-color-mint', '--bb-color-amber', '--bb-color-sky', '--bb-color-rose'];
@@ -2171,7 +2160,7 @@ const cableOfFacts = (facts: Record<string, unknown>): Cable => {
 };
 
 /** "35 ms · ±8 ms · 1 in 200 lost · 20 Mbit/s", or "a perfect cable". */
-function cableLine(cable: Cable): string {
+export function cableLine(cable: Cable): string {
   if (presetOf(cable) === 'perfect') return t('beatbox.net.cable.perfect');
   const felt = feel(cable);
   return [
@@ -2321,6 +2310,8 @@ function Keep({ net, machines }: { net: Net; machines: SandboxView[] }) {
   // Machines left out of the next point; running ones go in unless unticked.
   const [left, setLeft] = useState<string[]>([]);
   const [steps, setSteps] = useState<{ title: string; list: Step[]; done: boolean } | null>(null);
+  // Inside an Environment, a point is the whole Environment's.
+  const home = useEnvironments().list?.find((env) => env.parts.some((part) => part.id === network.id));
   const list = useCallback(async () => {
     const answer = await act(network.id, 'point.list');
     setPoints(rows(answer.points).map((p) => ({
@@ -2363,7 +2354,6 @@ function Keep({ net, machines }: { net: Net; machines: SandboxView[] }) {
     setNaming('');
     remember('network', made.id);
   });
-  const when = (ms: number) => new Date(ms).toLocaleString(speaking(), { dateStyle: 'short', timeStyle: 'short', hour12: false });
   const titleOf = (point: Point) => point.name || when(point.at_ms);
   const running = (machine: SandboxView) => machine.state.lifecycle === 'running';
   const taking = cabled.filter((machine) => running(machine) && !left.includes(machine.id));
@@ -2486,8 +2476,14 @@ function Keep({ net, machines }: { net: Net; machines: SandboxView[] }) {
       )) : null}
       {row('copy', 'copy', () => ask('copy'))}
       {naming === 'copy' ? form(() => void copy(), t('beatbox.net.keep.copy_do'), '', true) : null}
-      {row('flag', 'point', () => ask('point'))}
-      {naming === 'point' ? form(() => void mark(), t('beatbox.net.keep.point_do'), t('beatbox.net.keep.point_name'), false, cabled.length ? (
+      {home ? (
+        <button type="button" className="bb-keep-row" onClick={() => { rememberEnvironment(home.id); navigate('environment/points'); }}>
+          <Icon name="flag" size="sm" />
+          <span><b>{t('beatbox.net.keep.point_of', { name: home.name })}</b></span>
+          <i className="bb-keep-go"><Icon name="arrow" size="sm" /></i>
+        </button>
+      ) : row('flag', 'point', () => ask('point'))}
+      {naming === 'point' && !home ? form(() => void mark(), t('beatbox.net.keep.point_do'), t('beatbox.net.keep.point_name'), false, cabled.length ? (
         <div className="bb-keep-machines">
           <div className="bb-wf-label">{t('beatbox.net.keep.machines_too')}</div>
           {cabled.map((machine) => (
@@ -2520,7 +2516,7 @@ function Keep({ net, machines }: { net: Net; machines: SandboxView[] }) {
       ) : null}
       {points.length ? (
         <div className="bb-keep-points">
-          <div className="bb-wf-label">{t('beatbox.net.keep.points')}</div>
+          <div className="bb-keep-label">{t(home ? 'beatbox.net.keep.these_points' : 'beatbox.net.keep.points')}</div>
           {points.map((point) => (
             <div key={point.id}>
               <div className="bb-keep-point">

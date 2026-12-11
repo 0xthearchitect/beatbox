@@ -16,6 +16,7 @@
 #   frame (std only) ◄── network
 #        ▲
 #   engine ◄── server
+#   engine ◄── environment ◄── api
 
 [workspace]
 resolver = "3"
@@ -38,6 +39,7 @@ beatbox-host = { path = "crates/host" }
 beatbox-network = { path = "crates/network" }
 beatbox-frame = { path = "crates/frame" }
 beatbox-server = { path = "crates/server" }
+beatbox-environment = { path = "crates/environment" }
 beatbox-contract = { path = "crates/contract" }
 beatbox-api = { path = "crates/api" }
 

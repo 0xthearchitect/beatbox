@@ -31,6 +31,7 @@ use beatbox_isolation::capture::read_capture;
 use crate::probe;
 use beatbox_isolation::endpoint;
 use beatbox_isolation::firmware::{BIOS, UEFI, disk_start, uefi_install_hint};
+use beatbox_isolation::host_os;
 use beatbox_isolation::machine::{
     Cable, MachineError, MachineSpec, NET_ATTACHED, NET_NONE, NETWORK_MODES, RunningMachine,
     create_overlay, disk_snapshots, is_optical, start_machine,
@@ -39,7 +40,7 @@ use beatbox_isolation::qmp::{ControlError, Monitor};
 use beatbox_reasons::{Reason, reason};
 use serde_json::{Map, Value, json};
 
-use crate::environment::{Agent, Environment};
+use crate::computer::{Agent, Computer};
 use crate::settings::{flag, py_int, py_str, text, truthy};
 
 #[path = "programs.rs"]
@@ -59,7 +60,7 @@ pub const AGENT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const RECONNECT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// How long each late ask of the agent may take. See
-/// [`crate::environment::AGENT_RETRY_EVERY`].
+/// [`crate::computer::AGENT_RETRY_EVERY`].
 pub const AGENT_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long an observation waits for QEMU to have pushed anything. Events
@@ -158,6 +159,7 @@ pub const CAPABILITIES: &[&str] = &[
     "snapshot.delete",
     "snapshot.list",
     "snapshot.save_state",
+    "power.shut_down",
     "process.execute",
     "process.shell",
     "process.list",
@@ -277,6 +279,7 @@ pub fn actions() -> Vec<ActionSpec> {
         named("snapshot.delete"),
         ActionSpec::new("snapshot.list", vec![], vec![need("snapshots", List)]),
         ActionSpec::new("snapshot.save_state", vec![], vec![]),
+        ActionSpec::new("power.shut_down", vec![], vec![]),
         ActionSpec::new(
             "media.insert",
             vec![need("folder", Text), may("label", Text)],
@@ -387,7 +390,7 @@ pub struct HostSandbox {
     identity: SandboxIdentity,
     config: SandboxConfig,
     emitter: Emitter,
-    environment: Environment,
+    computer: Computer,
     disk: String,
     os: Map<String, Value>,
     wants_agent: bool,
@@ -428,28 +431,34 @@ pub struct HostSandbox {
     media: Option<(String, String)>,
     /// What the guest said it is, asked once per run.
     guest_family: Option<String>,
+    /// Asked to shut down by `power.shut_down`: Stop from then on switches
+    /// off at once, because the person already chose not to wait.
+    asked_down: bool,
     /// How the disk starts -- its firmware, and whether anything on it can
     /// start at all -- read off it once.
     detected_start: std::sync::OnceLock<(&'static str, bool)>,
     /// The program being added, until another one is.
     programs_job: Option<programs::Job>,
+    /// QEMU's process, once found: what this daemon started, or a guest it
+    /// reattached, found by its monitor socket on the command line.
+    qemu_pid: Option<u32>,
 }
 
 impl HostSandbox {
     /// `host`, version 1, isolating at the machine level, on this computer.
     pub fn spec() -> ProviderSpec {
-        Self::spec_with(Environment::here())
+        Self::spec_with(Computer::here())
     }
 
-    /// The same type, asking `environment` instead of this computer.
-    pub fn spec_with(environment: Environment) -> ProviderSpec {
+    /// The same type, asking `computer` instead of the real one.
+    pub fn spec_with(computer: Computer) -> ProviderSpec {
         ProviderSpec::new(
             "host",
             "1",
             CAPABILITIES,
             Isolation::Machine,
             move |identity, config, emit| {
-                Box::new(Self::new(identity, config, emit, environment.clone()))
+                Box::new(Self::new(identity, config, emit, computer.clone()))
             },
         )
         .with_actions(&actions())
@@ -460,7 +469,7 @@ impl HostSandbox {
         identity: SandboxIdentity,
         config: SandboxConfig,
         emitter: Emitter,
-        environment: Environment,
+        computer: Computer,
     ) -> Self {
         let disk = text(&config, "disk");
         let os = config
@@ -483,12 +492,8 @@ impl HostSandbox {
         // Read off the disk, not remembered: a sandbox restored after BeatBox
         // was closed has the same overlay and the same save points in it.
         let mut snapshots = if !optical && overlay.is_file() {
-            let qemu = (environment.qemu)();
-            disk_snapshots(
-                &overlay.to_string_lossy(),
-                &qemu,
-                environment.runner.as_ref(),
-            )
+            let qemu = (computer.qemu)();
+            disk_snapshots(&overlay.to_string_lossy(), &qemu, computer.runner.as_ref())
         } else {
             Vec::new()
         };
@@ -504,7 +509,7 @@ impl HostSandbox {
             identity,
             config,
             emitter,
-            environment,
+            computer,
             disk,
             os,
             wants_agent,
@@ -524,8 +529,10 @@ impl HostSandbox {
             pen: None,
             media: None,
             guest_family: None,
+            asked_down: false,
             detected_start: std::sync::OnceLock::new(),
             programs_job: None,
+            qemu_pid: None,
         }
     }
 
@@ -538,8 +545,8 @@ impl HostSandbox {
     }
 
     /// What this computer is, to this sandbox. Tests swap pieces of it.
-    pub fn environment_mut(&mut self) -> &mut Environment {
-        &mut self.environment
+    pub fn computer_mut(&mut self) -> &mut Computer {
+        &mut self.computer
     }
 
     /// The QEMU process this sandbox started, if it did.
@@ -658,8 +665,8 @@ impl HostSandbox {
 
     fn detected_start(&self) -> (&'static str, bool) {
         *self.detected_start.get_or_init(|| {
-            let qemu = (self.environment.qemu)();
-            let runner = self.environment.runner.as_ref();
+            let qemu = (self.computer.qemu)();
+            let runner = self.computer.runner.as_ref();
             let format = beatbox_isolation::machine::disk_format(&self.disk, &qemu, runner)
                 .unwrap_or_else(|_| "raw".into());
             disk_start(
@@ -679,8 +686,8 @@ impl HostSandbox {
         if self.firmware() != UEFI {
             return Ok((String::new(), String::new()));
         }
-        let qemu = (self.environment.qemu)();
-        let Some(uefi) = (self.environment.uefi)(&qemu) else {
+        let qemu = (self.computer.qemu)();
+        let Some(uefi) = (self.computer.uefi)(&qemu) else {
             return Err(ProviderError::new(reason!(
                 "host.no_uefi",
                 command = uefi_install_hint()
@@ -698,7 +705,7 @@ impl HostSandbox {
                 uefi.vars_template.to_string_lossy().into_owned(),
                 vars.to_string_lossy().into_owned(),
             ];
-            let made = self.environment.runner.run(&argv, None);
+            let made = self.computer.runner.run(&argv, None);
             if !made.as_ref().is_ok_and(|output| output.code == 0) {
                 let detail = match made {
                     Ok(output) => output.stderr.trim().to_owned(),
@@ -714,6 +721,33 @@ impl HostSandbox {
             uefi.code.to_string_lossy().into_owned(),
             vars.to_string_lossy().into_owned(),
         ))
+    }
+
+    /// What QEMU holds in memory now and its processor time so far, for an
+    /// Environment's "who uses what". Nothing while no guest runs.
+    fn process_facts(&mut self) -> Map<String, Value> {
+        let mut facts = Map::new();
+        if self.machine.is_none() && self.monitor.is_none() {
+            self.qemu_pid = None;
+            return facts;
+        }
+        let pid = match self.machine.as_ref() {
+            Some(machine) => Some(machine.child.id()),
+            None => self.qemu_pid.or_else(|| {
+                let monitor = endpoint::qmp_argument(&endpoint::resolve(&self.monitor_socket));
+                host_os::pid_with_argument(&monitor)
+            }),
+        };
+        let (memory, cpu) = pid.map_or((None, None), host_os::process_usage);
+        // A number read from nothing is a process gone: look again next time.
+        self.qemu_pid = pid.filter(|_| memory.is_some());
+        if let Some(memory) = memory {
+            facts.insert("memory_now_mb".into(), json!(memory));
+        }
+        if let Some(cpu) = cpu {
+            facts.insert("cpu_seconds".into(), json!(cpu));
+        }
+        facts
     }
 
     /// The whole configuration, turned into something QEMU understands. The
@@ -834,9 +868,9 @@ impl HostSandbox {
         // Asked for its screen on a QEMU that has nowhere to draw one: QEMU
         // would refuse to start with a line on stderr nobody reads.
         if !spec.headless {
-            let qemu = (self.environment.qemu)();
-            if !(self.environment.display_available)(&qemu) {
-                let hint = (self.environment.install_hint)();
+            let qemu = (self.computer.qemu)();
+            if !(self.computer.display_available)(&qemu) {
+                let hint = (self.computer.install_hint)();
                 problems.push(reason!("build.no_display", install = hint));
             }
         }
@@ -938,7 +972,7 @@ impl HostSandbox {
             return;
         }
         self.agent_asked = Some(Instant::now());
-        let Ok(mut agent) = (self.environment.connect_agent)(&self.agent_socket, timeout) else {
+        let Ok(mut agent) = (self.computer.connect_agent)(&self.agent_socket, timeout) else {
             return;
         };
         // sync, not ping: a fresh connection can still find the answer to an
@@ -1708,20 +1742,41 @@ impl HostSandbox {
     /// a paused one cannot shut itself down, and a reattached one has no
     /// process here to watch go.
     fn ask_to_shut_down(&mut self) {
-        let grace = self.environment.shutdown_grace;
+        let grace = self.computer.shutdown_grace;
+        if self.press_power()
+            && let Some(machine) = self.machine.as_mut()
+        {
+            machine.wait(grace);
+        }
+    }
+
+    /// Press the power button, and ask the agent too, without waiting.
+    /// False when there is nothing here to press it on.
+    fn press_power(&mut self) -> bool {
         let (Some(machine), Some(monitor)) = (self.machine.as_mut(), self.monitor.as_mut()) else {
-            return;
+            return false;
         };
         if !machine.running() || !monitor.running().unwrap_or(false) {
-            return;
+            return false;
         }
         if monitor.power_button().is_err() {
-            return;
+            return false;
         }
         if let Some(agent) = self.agent.as_mut() {
             agent.shutdown();
         }
-        machine.wait(grace);
+        true
+    }
+
+    /// Ask the guest to shut down and come back at once. The guest leaving
+    /// is seen by the next look, as when someone shuts it down from inside.
+    fn shut_down(&mut self) -> Result<Data, ProviderError> {
+        self.keep_screen();
+        if !self.press_power() {
+            return Err(ProviderError::new(reason!("engine.not_running")));
+        }
+        self.asked_down = true;
+        Ok(Data::new())
     }
 
     /// Ask QEMU to go, then insist.
@@ -1748,6 +1803,7 @@ impl HostSandbox {
         self.media = None;
         self.state_lost = None;
         self.guest_family = None;
+        self.asked_down = false;
         if let Some(mut machine) = self.machine.take() {
             machine.stop(STOP_TIMEOUT);
         }
@@ -1840,12 +1896,12 @@ impl SandboxProvider for HostSandbox {
         }
         let _ = fs::create_dir_all(&self.workspace);
         if !self.optical {
-            let qemu = (self.environment.qemu)();
+            let qemu = (self.computer.qemu)();
             create_overlay(
                 &self.disk,
                 &self.overlay.to_string_lossy(),
                 &qemu,
-                self.environment.runner.as_ref(),
+                self.computer.runner.as_ref(),
             )
             .map_err(first)?;
         }
@@ -1857,6 +1913,9 @@ impl SandboxProvider for HostSandbox {
         if self.machine.as_mut().is_some_and(RunningMachine::running) {
             return Ok(());
         }
+        // A guest that shut itself down after being asked never went
+        // through switch_off; its next Stop asks again.
+        self.asked_down = false;
         if !Path::new(&self.disk).is_file() {
             return Err(ProviderError::new(reason!(
                 "machine.no_such_image",
@@ -1864,7 +1923,7 @@ impl SandboxProvider for HostSandbox {
             )));
         }
         let spec = self.spec_of(false)?;
-        if let Some(free) = (self.environment.available_memory_mb)() {
+        if let Some(free) = (self.computer.available_memory_mb)() {
             let free = free as i64;
             // Asked before, rather than learnt after: a guest given more than
             // the host has is not refused by QEMU, it boots, grows into its
@@ -1879,13 +1938,13 @@ impl SandboxProvider for HostSandbox {
         }
         // The channels are only given somewhere to listen now, at the moment
         // of starting: on Windows that means picking free ports.
-        let uuid = (self.environment.uuid)();
+        let uuid = (self.computer.uuid)();
         self.prepare_display_password(&uuid)?;
         let prepared = self.spec_of(true)?;
         self.pen = None;
         self.media = None;
         self.guest_family = None;
-        let qemu = (self.environment.qemu)();
+        let qemu = (self.computer.qemu)();
         self.machine = Some(start_machine(&prepared, &qemu, &uuid).map_err(first)?);
         match Monitor::connect(&self.monitor_socket, MONITOR_TIMEOUT) {
             Ok(monitor) => self.monitor = Some(monitor),
@@ -1910,10 +1969,12 @@ impl SandboxProvider for HostSandbox {
     ///
     /// Switching off alone is a power cut, and Windows pays for those (a
     /// broken profile, a shell that won't come up). So press the power
-    /// button first and give it [`Environment::shutdown_grace`].
+    /// button first and give it [`Computer::shutdown_grace`].
     fn stop(&mut self) -> Result<(), ProviderError> {
-        self.keep_screen();
-        self.ask_to_shut_down();
+        if !self.asked_down {
+            self.keep_screen();
+            self.ask_to_shut_down();
+        }
         self.switch_off()
     }
 
@@ -2006,7 +2067,7 @@ impl SandboxProvider for HostSandbox {
         if self.wants_agent && self.agent.is_none() {
             let due = self
                 .agent_asked
-                .is_none_or(|asked| asked.elapsed() >= self.environment.agent_retry_every);
+                .is_none_or(|asked| asked.elapsed() >= self.computer.agent_retry_every);
             if due {
                 self.connect_agent(AGENT_PROBE_TIMEOUT);
             }
@@ -2043,6 +2104,7 @@ impl SandboxProvider for HostSandbox {
             let guest = self.guest_facts();
             facts.extend(guest);
         }
+        facts.extend(self.process_facts());
         Observation {
             alive: Some(true),
             resources: used,
@@ -2091,12 +2153,12 @@ impl SandboxProvider for HostSandbox {
         self.saved_state = false;
         self.setups.clear();
         self.keep_setups();
-        let qemu = (self.environment.qemu)();
+        let qemu = (self.computer.qemu)();
         create_overlay(
             &self.disk,
             &self.overlay.to_string_lossy(),
             &qemu,
-            self.environment.runner.as_ref(),
+            self.computer.runner.as_ref(),
         )
         .map_err(|error| ProviderError {
             reason: error.first().cloned(),
@@ -2147,6 +2209,7 @@ impl SandboxProvider for HostSandbox {
             "snapshot.delete" => self.snapshot_delete(action),
             "snapshot.list" => Ok(data!({"snapshots": self.snapshots})),
             "snapshot.save_state" => self.save_state(),
+            "power.shut_down" => self.shut_down(),
             "media.insert" => self.insert_media(action),
             "media.pen" => self.plug_pen(action),
             "media.eject" => self.eject_pen(),

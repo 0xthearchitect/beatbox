@@ -48,6 +48,9 @@ fn a_server_is_made_through_the_door_using_a_host_by_name() {
     let server = data(create(&api, "server", "srv", json!({"host": "box"})));
     // Shown by id: renaming the Host does not lose it.
     assert_eq!(server["config"]["uses"], json!({"host": host_id}));
+    // It turns only while its machine does; the machine itself needs nobody.
+    assert_eq!(server["drivenBy"], json!([host_id]));
+    assert_eq!(host["drivenBy"], json!([]));
     // Its library is the daemon's, unless the caller said otherwise.
     assert_eq!(
         server["config"]["settings"]["definitions"],
@@ -182,4 +185,17 @@ fn a_server_that_is_off_is_pointed_at_another_machine() {
         json!({"id": id, "uses": {"host": "box"}}),
     );
     assert_eq!(reason_code(&refused), "engine.reconfigure_not_now");
+}
+
+#[test]
+fn a_machine_is_driven_by_the_network_at_the_end_of_its_cable() {
+    let room = Room::new("server");
+    let api = open(&room);
+    let cable = json!({"network": {"sandbox": "sbx-lan", "node": "pc1"}});
+    let pc = data(call(
+        &api,
+        "sandbox.create",
+        json!({"type": "mock", "name": "pc", "cpu": 0, "memory": 0, "settings": cable, "uses": {}}),
+    ));
+    assert_eq!(pc["drivenBy"], json!(["sbx-lan"]));
 }

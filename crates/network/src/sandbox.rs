@@ -25,7 +25,7 @@ use crate::switch::{
 use crate::topology::{self, End, Mode, Topology};
 
 /// What a network can do.
-pub const CAPABILITIES: [&str; 61] = [
+pub const CAPABILITIES: [&str; 63] = [
     LIFECYCLE_RESET,
     LIFECYCLE_RECONFIGURE,
     "network.attach",
@@ -77,6 +77,8 @@ pub const CAPABILITIES: [&str; 61] = [
     "light.run",
     "light.start",
     "light.result",
+    "light.load",
+    "light.load_seen",
     "dns.add",
     "dns.remove",
     "dns.resolve",
@@ -476,6 +478,32 @@ pub fn actions() -> Vec<ActionSpec> {
                 need("job", Number),
                 need("done", Kind::Bool),
                 need("lines", List),
+            ],
+        ),
+        // A light PC opening `address:port` more and more, from once a
+        // second up to `up_to` over `ramp_s`; `up_to` 0 stops it.
+        ActionSpec::new(
+            "light.load",
+            vec![
+                need("node", Text),
+                need("address", Text),
+                need("port", Number),
+                need("up_to", Number),
+                may("ramp_s", Number),
+            ],
+            vec![need("node", Text)],
+        ),
+        // Its whole seconds since last asked: `[{asked, answered, failed, ms}]`.
+        // Given `to`, `blocked` says whether the firewall dropped this node's
+        // TCP to it: the rule's id, `default` for the default policy, or null.
+        ActionSpec::new(
+            "light.load_seen",
+            vec![need("node", Text), may("to", Text)],
+            vec![
+                need("node", Text),
+                need("seconds", List),
+                need("open", Number),
+                may("blocked", Text),
             ],
         ),
         ActionSpec::new(
@@ -1037,6 +1065,18 @@ impl NetworkSandbox {
         Ok(data!({"node": name, "lines": lines}))
     }
 
+    /// A load order for light machine `name`, and its one line back.
+    fn order_light(&self, name: &str, order: crate::light::Order) -> Result<Value, ProviderError> {
+        let Some(light) = self.lights.get(name) else {
+            return Err(refused(reason!("network.light_off", node = name)));
+        };
+        let said = light.order(order).into_iter().next().unwrap_or_default();
+        if said["code"] == "no_address" || said["code"] == "off" {
+            return Err(refused(reason!("network.light_off", node = name)));
+        }
+        Ok(said)
+    }
+
     /// Start one terminal line on light machine `name`; its answer is
     /// fetched with `light.result`, so the network is free meanwhile.
     fn start_light(&mut self, name: &str, line: &str) -> Result<Data, ProviderError> {
@@ -1486,6 +1526,8 @@ impl SandboxProvider for NetworkSandbox {
                 | "light.run"
                 | "light.start"
                 | "light.result"
+                | "light.load"
+                | "light.load_seen"
         ) {
             // A port, a cable or a network that moved may have moved a
             // machine into another network: its address follows.
@@ -2096,6 +2138,46 @@ impl NetworkSandbox {
             }
             "light.run" => self.run_light(&text(action, "node"), &text(action, "line")),
             "light.start" => self.start_light(&text(action, "node"), &text(action, "line")),
+            "light.load" => {
+                let number =
+                    |key: &str| action.argument(key).and_then(Value::as_f64).unwrap_or(0.0);
+                let up_to = number("up_to");
+                let ask = if up_to > 0.0 {
+                    let to = text(action, "address").parse().map_err(|_| {
+                        refused(reason!(
+                            "network.bad_address",
+                            address = text(action, "address")
+                        ))
+                    })?;
+                    Some(crate::light::LoadAsk {
+                        to,
+                        port: number("port") as u16,
+                        up_to,
+                        ramp: std::time::Duration::from_secs_f64(number("ramp_s").max(0.0)),
+                    })
+                } else {
+                    None
+                };
+                self.order_light(&text(action, "node"), crate::light::Order::Load(ask))
+                    .map(|_| ())?;
+                Ok(data!({"node": text(action, "node")}))
+            }
+            "light.load_seen" => {
+                let node = text(action, "node");
+                let said = self.order_light(&node, crate::light::Order::Seen)?;
+                let blocked = match text(action, "to").parse::<IpAddr>() {
+                    Ok(to) => {
+                        let net = self.net()?;
+                        net.node(&node)
+                            .and_then(|n| net.refused(source(&net, n.address, to), to, frame::TCP))
+                            .map(|rule| rule.unwrap_or_else(|| "default".into()))
+                    }
+                    Err(_) => None,
+                };
+                Ok(
+                    data!({"node": node, "seconds": said["seconds"].as_array().cloned().unwrap_or_default(), "open": said["open"].as_u64().unwrap_or(0), "blocked": blocked}),
+                )
+            }
             "light.result" => {
                 let job = action.argument("job").and_then(Value::as_u64).unwrap_or(0);
                 self.light_result(job)

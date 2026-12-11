@@ -187,9 +187,7 @@ impl Api {
     /// One folder per version holding only the one file: the guest sees the
     /// whole folder.
     pub fn tools_folder(&self) -> PathBuf {
-        self.paths
-            .tools
-            .join(format!("virtio-win-{}", self.tools.pinned.version))
+        folder(&self.paths.tools, &self.tools.pinned)
     }
 
     /// Whether they are here.
@@ -266,6 +264,11 @@ fn insert(folder: &Path, sandbox: &Sandbox) -> Result<beatbox_engine::ActionOutc
 }
 
 /// [`Api::offer_tools`], for a caller that holds the folder rather than the api.
+/// Where this version of the tools is unpacked.
+pub(crate) fn folder(tools: &Path, pinned: &Pinned) -> PathBuf {
+    tools.join(format!("virtio-win-{}", pinned.version))
+}
+
 pub(crate) fn offer(folder: &Path, filename: &str, sandbox: &Sandbox) {
     if !folder.join(filename).is_file() || !sandbox.capabilities().supports(CAPABILITY) {
         return;

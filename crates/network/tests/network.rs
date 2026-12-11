@@ -1716,3 +1716,70 @@ fn the_wrong_way_lab_breaks_ssh_until_the_route_is_mended() {
     );
     let _ = std::fs::remove_dir_all(room);
 }
+
+#[test]
+fn a_light_pc_keeps_up_a_load_and_counts_what_answered() {
+    let (_runtime, lab, _log, _room) = network(data!({"cidr": "10.50.21.0/24"}));
+    for (node, kind) in [("pc1", "pc"), ("srv1", "server")] {
+        ok(lab
+            .act("light.add", data!({"node": node, "kind": kind, "at": "gw"}))
+            .unwrap());
+    }
+    run(&lab, "pc1", "ipconfig");
+    let server = run(&lab, "srv1", "ipconfig")[0]["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A light server takes one connection at a time: a gentle load.
+    ok(lab
+        .act(
+            "light.load",
+            data!({"node": "pc1", "address": server, "port": 80, "up_to": 4, "ramp_s": 0}),
+        )
+        .unwrap());
+    std::thread::sleep(Duration::from_millis(3300));
+    let seen = ok(lab.act("light.load_seen", data!({"node": "pc1"})).unwrap());
+    let seconds = seen["seconds"].as_array().unwrap();
+    assert_eq!(seconds.len(), 3, "{seen:?}");
+    let asked: u64 = seconds.iter().map(|s| s["asked"].as_u64().unwrap()).sum();
+    let answered: u64 = seconds
+        .iter()
+        .map(|s| s["answered"].as_u64().unwrap())
+        .sum();
+    assert!((10..=14).contains(&asked), "{seen:?}");
+    assert!(
+        answered >= asked - 2,
+        "a quiet server answers them: {seen:?}"
+    );
+    // Read once, gone: the next read starts after it.
+    let again = ok(lab
+        .act("light.load_seen", data!({"node": "pc1", "to": server}))
+        .unwrap());
+    assert!(again["seconds"].as_array().unwrap().len() <= 1, "{again:?}");
+    assert!(again["blocked"].is_null(), "{again:?}");
+    // Denied by default, the load reaches nothing and the switch says why:
+    // it is not the server that stopped answering.
+    ok(lab
+        .act("firewall.default", data!({"policy": "deny"}))
+        .unwrap());
+    std::thread::sleep(Duration::from_millis(2200));
+    let denied = ok(lab
+        .act("light.load_seen", data!({"node": "pc1", "to": server}))
+        .unwrap());
+    assert_eq!(denied["blocked"], "default", "{denied:?}");
+    // The first second can still hold answers from before the deny.
+    let last = denied["seconds"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["answered"], 0, "{denied:?}");
+    // Stopped, nothing more is asked.
+    ok(lab
+        .act(
+            "light.load",
+            data!({"node": "pc1", "address": "", "port": 0, "up_to": 0}),
+        )
+        .unwrap());
+    assert!(
+        lab.act("light.load_seen", data!({"node": "pc1"}))
+            .unwrap()
+            .ok
+    );
+}

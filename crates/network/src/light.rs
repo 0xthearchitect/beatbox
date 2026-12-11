@@ -9,7 +9,8 @@
 //! answers ping, and, when told to, serves a small web page and UDP echo.
 //! Its terminal runs `ipconfig`, `ping`, `traceroute`, `nslookup`, `curl`
 //! and `nc` on that stack; each answer is a line with a code the page puts
-//! in words.
+//! in words. A PC can also keep up a load: a web address opened more and
+//! more times a second, counting what answered.
 
 use std::net::Ipv4Addr;
 
@@ -140,7 +141,67 @@ mod machine {
     use crate::frame;
     use crate::frame::link::Socket;
 
-    type Ask = (String, Sender<Vec<Value>>);
+    type Ask = (Order, Sender<Vec<Value>>);
+
+    /// What a light machine is asked.
+    pub enum Order {
+        /// One terminal line.
+        Line(String),
+        /// Start a load, or stop it with `None`.
+        Load(Option<LoadAsk>),
+        /// The whole seconds of load since this was last asked.
+        Seen,
+    }
+
+    /// A web address opened more and more: from once a second up to `up_to`
+    /// over `ramp`, then held there.
+    #[derive(Debug, Clone)]
+    pub struct LoadAsk {
+        /// Where.
+        pub to: IpAddr,
+        /// Its port.
+        pub port: u16,
+        /// Times a second at the top.
+        pub up_to: f64,
+        /// How long the climb takes.
+        pub ramp: Duration,
+    }
+
+    /// A request still waiting for its answer.
+    struct Opened {
+        handle: SocketHandle,
+        at: Instant,
+        sent: bool,
+        got: usize,
+    }
+
+    /// One second of load.
+    #[derive(Default, Clone, Copy)]
+    struct Second {
+        asked: u32,
+        answered: u32,
+        failed: u32,
+        /// The answered requests' times added up.
+        ms: u64,
+    }
+
+    struct Loading {
+        ask: LoadAsk,
+        began: Instant,
+        next: Instant,
+        open: Vec<Opened>,
+        /// Aborted last round; removed once the stack has sent their reset.
+        closing: Vec<SocketHandle>,
+        now: Second,
+        counted: u64,
+        done: Vec<Second>,
+    }
+
+    // A light PC's own ceiling: past this many waiting requests a new one
+    // counts as failed, as a real client out of sockets would.
+    const MOST_OPEN: usize = 256;
+    // An answer later than this is no answer.
+    const LOAD_PATIENCE: Duration = Duration::from_secs(4);
 
     /// A running light machine.
     pub struct Light {
@@ -180,9 +241,19 @@ mod machine {
         /// Hand one terminal line over and come back later for its answer:
         /// `None` when the machine is not running.
         pub fn ask(&self, line: &str) -> Option<mpsc::Receiver<Vec<Value>>> {
+            self.send(Order::Line(line.to_owned()))
+        }
+
+        /// Start or stop its load, or read it; the answer as lines.
+        pub fn order(&self, order: Order) -> Vec<Value> {
+            self.send(order)
+                .and_then(|answer| answer.recv_timeout(Duration::from_secs(5)).ok())
+                .unwrap_or_else(|| vec![json!({"code": "off"})])
+        }
+
+        fn send(&self, order: Order) -> Option<mpsc::Receiver<Vec<Value>>> {
             let (reply, answer) = mpsc::channel();
-            let ask = self.ask.as_ref()?;
-            ask.send((line.to_owned(), reply)).ok()?;
+            self.ask.as_ref()?.send((order, reply)).ok()?;
             Some(answer)
         }
 
@@ -214,14 +285,21 @@ mod machine {
         let mut machine = Machine::new(start, socket);
         loop {
             match asks.try_recv() {
-                Ok((line, reply)) => {
-                    let said = machine.command(&line);
+                Ok((order, reply)) => {
+                    let said = match order {
+                        Order::Line(line) => machine.command(&line),
+                        Order::Load(ask) => machine.load(ask),
+                        Order::Seen => machine.seen(),
+                    };
                     let _ = reply.send(said);
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => return,
             }
-            machine.pump(Duration::from_millis(40));
+            // A load sends many times a second: 40 ms would bunch it up.
+            let loading = machine.loading.is_some();
+            machine.pump(Duration::from_millis(if loading { 5 } else { 40 }));
+            machine.keep_load();
         }
     }
 
@@ -297,6 +375,7 @@ mod machine {
         port: u16,
         /// ICMP that is not an echo request, kept for the probe waiting on it.
         heard: std::collections::VecDeque<Vec<u8>>,
+        loading: Option<Loading>,
     }
 
     impl Machine {
@@ -371,6 +450,7 @@ mod machine {
                 sequence: 0,
                 port: 49152,
                 heard: std::collections::VecDeque::new(),
+                loading: None,
             };
             if !machine.start.conf.dhcp {
                 let (address, prefix) = (machine.start.address, machine.start.prefix);
@@ -1128,6 +1208,135 @@ mod machine {
             said
         }
 
+        /* ── load ─────────────────────────────────────────────────────────── */
+
+        fn load(&mut self, ask: Option<LoadAsk>) -> Vec<Value> {
+            if let Some(was) = self.loading.take() {
+                for handle in was.open.iter().map(|o| o.handle).chain(was.closing) {
+                    self.sockets.get_mut::<tcp::Socket>(handle).abort();
+                    self.closing_later(handle);
+                }
+            }
+            let Some(ask) = ask else {
+                return vec![json!({"code": "load.stopped"})];
+            };
+            if self.address.is_none() {
+                return vec![json!({"code": "no_address"})];
+            }
+            let now = Instant::now();
+            self.loading = Some(Loading {
+                ask,
+                began: now,
+                next: now,
+                open: Vec::new(),
+                closing: Vec::new(),
+                now: Second::default(),
+                counted: 0,
+                done: Vec::new(),
+            });
+            vec![json!({"code": "load.started"})]
+        }
+
+        /// A socket aborted while no load holds it: the stack still has to
+        /// send its reset, so it goes after one more round.
+        fn closing_later(&mut self, handle: SocketHandle) {
+            self.pump(Duration::from_millis(1));
+            self.sockets.remove(handle);
+        }
+
+        fn seen(&mut self) -> Vec<Value> {
+            let Some(load) = self.loading.as_mut() else {
+                return vec![json!({"code": "load.none"})];
+            };
+            let seconds: Vec<Value> = load
+                .done
+                .drain(..)
+                .map(|s| json!({"asked": s.asked, "answered": s.answered, "failed": s.failed, "ms": s.ms}))
+                .collect();
+            vec![json!({"code": "load.seen", "seconds": seconds, "open": load.open.len()})]
+        }
+
+        fn keep_load(&mut self) {
+            let Some(mut load) = self.loading.take() else {
+                return;
+            };
+            for handle in load.closing.drain(..) {
+                self.sockets.remove(handle);
+            }
+            let now = Instant::now();
+            let climbed = if load.ask.ramp.is_zero() {
+                1.0
+            } else {
+                (now - load.began).as_secs_f64() / load.ask.ramp.as_secs_f64()
+            };
+            let rate = 1.0 + (load.ask.up_to - 1.0).max(0.0) * climbed.min(1.0);
+            while load.next <= now {
+                load.now.asked += 1;
+                load.next += Duration::from_secs_f64(1.0 / rate);
+                if load.open.len() >= MOST_OPEN {
+                    load.now.failed += 1;
+                    continue;
+                }
+                self.port = if self.port >= 65000 {
+                    49152
+                } else {
+                    self.port + 1
+                };
+                let mut socket = tcp::Socket::new(
+                    tcp::SocketBuffer::new(vec![0; 2048]),
+                    tcp::SocketBuffer::new(vec![0; 512]),
+                );
+                let to = (IpAddress::from(load.ask.to), load.ask.port);
+                if socket.connect(self.iface.context(), to, self.port).is_err() {
+                    load.now.failed += 1;
+                    continue;
+                }
+                load.open.push(Opened {
+                    handle: self.sockets.add(socket),
+                    at: now,
+                    sent: false,
+                    got: 0,
+                });
+            }
+            let request = format!(
+                "GET / HTTP/1.0\r\nHost: {}\r\nUser-Agent: beatbox-light\r\n\r\n",
+                load.ask.to
+            );
+            let mut at = 0;
+            while at < load.open.len() {
+                let opened = &mut load.open[at];
+                let socket = self.sockets.get_mut::<tcp::Socket>(opened.handle);
+                if !opened.sent && socket.may_send() {
+                    let _ = socket.send_slice(request.as_bytes());
+                    opened.sent = true;
+                }
+                while socket.can_recv() {
+                    opened.got += socket.recv(|data| (data.len(), data.len())).unwrap_or(0);
+                }
+                // HTTP/1.0: the server closes once it has said it all.
+                let answered = opened.sent && opened.got > 0 && !socket.may_recv();
+                let gone = socket.state() == tcp::State::Closed;
+                let late = now - opened.at > LOAD_PATIENCE;
+                if !(answered || gone || late) {
+                    at += 1;
+                    continue;
+                }
+                if opened.got > 0 && (answered || gone) {
+                    load.now.answered += 1;
+                    load.now.ms += (now - opened.at).as_millis() as u64;
+                } else {
+                    load.now.failed += 1;
+                }
+                socket.abort();
+                load.closing.push(load.open.swap_remove(at).handle);
+            }
+            while (now - load.began).as_secs() > load.counted {
+                load.done.push(std::mem::take(&mut load.now));
+                load.counted += 1;
+            }
+            self.loading = Some(load);
+        }
+
         fn curl(&mut self, url: &str) -> Vec<Value> {
             let mut said = Vec::new();
             if self.address.is_none() {
@@ -1347,4 +1556,4 @@ mod machine {
     }
 }
 
-pub use machine::Light;
+pub use machine::{Light, LoadAsk, Order};

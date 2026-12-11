@@ -1,0 +1,84 @@
+{
+  "cable_traffic": [],
+  "cidr": "10.30.0.0/24",
+  "dns": {
+    "shop.local": "10.30.0.20"
+  },
+  "firewall": {
+    "answers": true,
+    "default": "allow",
+    "groups": {},
+    "names": [],
+    "rules": [],
+    "services": {}
+  },
+  "format": "beatbox-network",
+  "internet": true,
+  "nodes": [
+    {
+      "address": "10.30.0.10",
+      "addresses6": [],
+      "at": "sw1:1",
+      "light": {
+        "dhcp": true,
+        "dns": null,
+        "echo": false,
+        "gateway": null,
+        "kind": "pc",
+        "ping": true,
+        "web": false
+      },
+      "mac": "02:bb:0a:1e:00:0a",
+      "node": "reader"
+    }
+  ],
+  "routers": [
+    {
+      "forwards": [],
+      "hidden": [
+        1
+      ],
+      "ipv6": [],
+      "main": true,
+      "name": "gw",
+      "networks": [
+        {
+          "address": "10.30.0.1",
+          "address6": "fd00:10:30:0::1",
+          "cidr": "10.30.0.0/24",
+          "ipv6": false,
+          "prefix6": "fd00:10:30:0::/64",
+          "vlan": 1
+        }
+      ],
+      "routes": []
+    }
+  ],
+  "topology": {
+    "cables": [
+      [
+        "gw:0",
+        "sw1:0"
+      ]
+    ],
+    "devices": [
+      {
+        "kind": "router",
+        "name": "gw"
+      },
+      {
+        "kind": "switch",
+        "name": "sw1"
+      }
+    ],
+    "ports": {}
+  },
+  "traffic": {
+    "bandwidth_kbps": 0.0,
+    "jitter_ms": 0.0,
+    "latency_ms": 0.0,
+    "loss_percent": 0.0
+  },
+  "version": 1,
+  "vlan_names": {}
+}
