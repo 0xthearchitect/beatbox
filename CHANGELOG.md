@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 (2026-12-14)
 
 Environments: networks, machines and Servers that start, stop, save and
 get tested as one.
