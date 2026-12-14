@@ -34,10 +34,22 @@ get tested as one.
 - Two ready to use: Small business (two PCs, a site and its data) and Site
   with a name. Each builds its network, its machine and its Server on a
   disk you pick, with a test to run.
+- Moving a part to another network, or a Server to another machine or
+  network, asks first and names the Environment it belongs to.
+- The Environment has its own row and icon in the sidebar.
+
+### Servers
+
+- nginx serves Ubuntu's own welcome page until you put an index.html in
+  the folder, so a site starts right after Prepare.
+- Prepare with nothing left to install offers Start.
+- A PostgreSQL copy works on a freshly prepared machine too.
 
 ### Everywhere
 
 - Checkboxes and choices are BeatBox's own, the same on every page.
+- Escape in a question asked over another window closes only the
+  question.
 - Small headings and field names are in plain sentence case.
 
 ## 0.1.5 (2026-12-03)

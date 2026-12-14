@@ -70,6 +70,25 @@ own service.
 
 https://github.com/user-attachments/assets/53e1a289-0842-4e98-8593-1fc57d5ab2a6
 
+## Environments
+
+Put networks, machines and Servers together as one Environment, and start
+or stop the whole of it at once, each part in its order. BeatBox checks
+the memory before anything starts, and asks each machine to shut down as
+you would.
+
+Then test it. A test is a few steps in plain words: send load at a site,
+slow or cut a cable, block a port, fill a disk, switch a part off. It says
+what held, what gave way first, and puts back what it changed. Save the
+whole Environment as a point before you try something, and go back to it
+later.
+
+Two come ready to use: Small business (two PCs, a site and its data) and
+Site with a name. Pick a disk, Prepare installs the programs, and the test
+is there to run.
+
+https://github.com/user-attachments/assets/cd76998e-153b-405c-9c1e-6a316c9a1c76
+
 ## Your disks stay yours
 
 BeatBox never downloads a disk, and never writes to the one you give it.

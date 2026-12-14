@@ -292,16 +292,17 @@ export function useChangedSince(env: EnvironmentView): ConfigChange[] {
   const newest = env.tests.map((test) => test.last).filter((run) => run && run.state !== 'running')
     .sort((a, b) => b!.atMs - a!.atMs)[0];
   const [now, setNow] = useState<unknown>(null);
-  const testing = env.busy === 'testing';
+  // Starting, stopping or testing switches parts on one by one: halfway is not a change.
+  const busy = Boolean(env.busy);
   // Which parts are on is part of the config: asked again as they switch.
   const lifecycles = env.parts.map((part) => part.lifecycle).join(' ');
   // Nothing on, nothing can run: "office switched off" would only be noise.
   const anyOn = env.parts.some((part) => part.lifecycle === 'running' || part.lifecycle === 'paused');
   useEffect(() => {
-    if (!newest || testing) return;
+    if (!newest || busy) return;
     let gone = false;
     void call('environment.test.config', { id: env.id }).then((view) => { if (!gone) setNow(view.values); }).catch(() => undefined);
     return () => { gone = true; };
-  }, [env.id, newest?.atMs, testing, lifecycles]);
-  return newest && now && !testing && anyOn ? configChanges(newest.config, now) : [];
+  }, [env.id, newest?.atMs, busy, lifecycles]);
+  return newest && now && !busy && anyOn ? configChanges(newest.config, now) : [];
 }
