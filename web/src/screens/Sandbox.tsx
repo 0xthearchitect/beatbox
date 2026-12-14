@@ -1,7 +1,7 @@
 import type { KeySuffix } from '../i18n';
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Button, Card, Cube, CubeWire, FilePicker, Icon, IconButton, Info, Modal, Pill, RenameTitle, Select, Switch, toneInk,
+  Button, Card, Cube, CubeWire, FilePicker, Icon, IconButton, Info, Modal, Pill, RenameTitle, Select, Switch, toneInk, useMoveAsk,
 } from '../components';
 import { Happened, SaveNow, SavePoints, Share, clock, gigs, usePicture } from './MachineParts';
 import type { IconName } from '../components';
@@ -9,6 +9,7 @@ import { call, on } from '../bridge/client';
 import type {
   BeatDropSourceView, BeatDropTargetView, DiskInspectView, DiskView, Job, ReasonView, SandboxStateView, SandboxSummary, SandboxTypeView, SandboxView,
 } from '../bridge/types';
+import { useLeaving } from '../environments';
 import { plainDetail, plainly, t, runtimeText } from '../i18n';
 import { TONES, remember, rememberMachine, rememberedMachine, useChosenId } from '../chosen';
 import { href, navigate, useRouteParams } from '../router';
@@ -940,6 +941,8 @@ function MachineSettings({ machine, onSaved }: {
   const [free, setFree] = useState(0);
   const [busy, setBusy] = useState(false);
   const [told, setTold] = useState<{ ok: boolean; text: string } | null>(null);
+  const [moveAsk, askMove] = useMoveAsk();
+  const named = (id: string) => ({ id, name: networks.find((row) => row.id === id)?.name ?? id });
 
   const off = machine.state.lifecycle === 'created' || machine.state.lifecycle === 'stopped';
   useEffect(() => {
@@ -1081,11 +1084,16 @@ function MachineSettings({ machine, onSaved }: {
         <span className="bb-faint" role="status" style={{ fontSize: 12 }}>{told?.ok ? told.text : ''}</span>
         <Button size="sm" variant="primary" icon="check"
                 disabled={!off || busy || !changed || (network === 'network' && !net)}
-                onClick={() => { void save(); }}>
+                onClick={() => {
+                  if (network === 'network' && net !== saved.net) askMove(machine, named(net), null, () => void save());
+                  else if (network !== 'network' && cable) askMove(machine, null, named(saved.net), () => void save());
+                  else void save();
+                }}>
           {t('beatbox.machine.settings_save')}
         </Button>
       </div>
       {told && !told.ok ? <p className="bb-sbx-no" style={{ fontSize: 12 }}>{told.text}</p> : null}
+      {moveAsk}
     </div>
   );
 }
@@ -1220,6 +1228,7 @@ export function Sandbox() {
   const [list, setList] = useState<SandboxSummary[]>([]);
   const [chosen, setChosen] = useState('');
   const [machine, setMachine] = useState<SandboxView | null>(null);
+  const leaving = useLeaving();
   const [making, setMaking] = useState(false);
   // The rail's "New machine" lands here with new=1 to open the dialog.
   const params = useRouteParams();
@@ -1633,6 +1642,7 @@ export function Sandbox() {
                }>
           <p className="bb-closing" style={{ margin: 0 }}>
             {runtimeText(`beatbox.plain.sure.${asking}.what`, { name: machine?.name ?? '' })}
+            {asking === 'destroy' && leaving([machine?.id ?? '']) ? ` ${leaving([machine?.id ?? ''])}` : null}
           </p>
         </Modal>
       ) : null}

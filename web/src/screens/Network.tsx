@@ -1,11 +1,11 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Button, Card, FilePicker, Icon, Info, Modal, Pill, RenameTitle, Select, Switch, type IconName } from '../components';
+import { Button, Card, FilePicker, Icon, Info, Modal, Pill, RenameTitle, Select, Switch, useMoveAsk, type IconName } from '../components';
 import { call, on } from '../bridge/client';
 import type { SandboxView } from '../bridge/types';
 import { cableOf, plug, unplug } from '../cable';
 import { TONES, remember, useChosen } from '../chosen';
 import { activeLanguage, fault, say, t, runtimeText } from '../i18n';
-import { rememberEnvironment, useEnvironments } from '../environments';
+import { rememberEnvironment, standingOn, useEnvironments, useLeaving } from '../environments';
 import { when } from './EnvironmentPoints';
 import { service, tell, type RawFlow, type Service, type Talk } from '../flows';
 import {
@@ -596,12 +596,15 @@ function NewNetwork() {
 
 const ACTS = { start: 'play', stop: 'stop', reset: 'refresh', destroy: 'trash' } as const;
 
-/** Start, stop, reset, delete. The last two confirm first. */
+/** Start, stop, reset, delete. The last two confirm first, and so does Stop when parts stand on it. */
 function Moves({ net, cabled }: { net: Net; cabled: SandboxView[] }) {
   const network = net.network!;
   const [asking, setAsking] = useState('');
   const [busy, setBusy] = useState(false);
   const [told, setTold] = useState('');
+  const leaves = useLeaving()([network.id]);
+  const home = useEnvironments().list?.find((env) => env.parts.some((part) => part.id === network.id));
+  const withIt = home ? standingOn(home, network.id).map((part) => part.name) : [];
 
   async function move(transition: string) {
     setAsking('');
@@ -633,7 +636,8 @@ function Moves({ net, cabled }: { net: Net; cabled: SandboxView[] }) {
         {(['start', 'stop', 'reset', 'destroy'] as const).filter((name) => network.transitions.includes(name)).map((name) => {
           const word = t(`beatbox.net.do.${name}`);
           return name === 'start' || name === 'stop' ? (
-            <Button key={name} icon={ACTS[name]} disabled={busy} variant={name === 'start' ? 'primary' : 'ghost'} onClick={() => void move(name)}>{word}</Button>
+            <Button key={name} icon={ACTS[name]} disabled={busy} variant={name === 'start' ? 'primary' : 'ghost'}
+                    onClick={() => (name === 'stop' && withIt.length ? setAsking('stop') : void move(name))}>{word}</Button>
           ) : (
             <button key={name} type="button" className={`bb-act bb-act--${name === 'destroy' ? 'danger' : 'plain'}`}
                     title={word} aria-label={word} disabled={busy} onClick={() => setAsking(name)}>
@@ -645,14 +649,19 @@ function Moves({ net, cabled }: { net: Net; cabled: SandboxView[] }) {
       {/* Its own modal: inline, the text pushed the header buttons around.
           No autofocus, so a stray Enter never deletes a network. */}
       {asking ? (
-        <Modal title={runtimeText(`beatbox.net.sure.${asking}`, { name: network.name })} icon={ACTS[asking as 'reset' | 'destroy']}
+        <Modal title={runtimeText(`beatbox.net.sure.${asking}`, { name: network.name })} icon={ACTS[asking as 'stop' | 'reset' | 'destroy']}
                width={440} onClose={() => setAsking('')}
                footer={<>
                  <span style={{ flex: 1 }} />
                  <Button onClick={() => setAsking('')}>{t('beatbox.net.keep')}</Button>
-                 <Button variant="danger" onClick={() => void move(asking)}>{runtimeText(`beatbox.net.do.${asking}`)}</Button>
+                 <Button variant={asking === 'stop' ? 'primary' : 'danger'} onClick={() => void move(asking)}>{runtimeText(`beatbox.net.do.${asking}`)}</Button>
                </>}>
-          <p className="bb-closing" style={{ margin: 0 }}>{runtimeText(`beatbox.net.sure.${asking}.what`)}</p>
+          <p className="bb-closing" style={{ margin: 0 }}>
+            {asking === 'stop'
+              ? t(withIt.length === 1 ? 'beatbox.net.sure.stop.one' : 'beatbox.net.sure.stop.what', { names: withIt.join(', ') })
+              : runtimeText(`beatbox.net.sure.${asking}.what`)}
+            {asking === 'destroy' && leaves ? ` ${leaves}` : null}
+          </p>
         </Modal>
       ) : null}
       {told ? <p className="bb-sbx-no" style={{ fontSize: 12, margin: 0 }}>{told}</p> : null}
@@ -809,6 +818,7 @@ function EditorPicture({ net, machines, reload, selected, onSelect }: {
   const [told, setTold] = useState('');
   const [unfolded, setUnfolded] = useState<Set<string>>(new Set());
   const others = machines.filter((machine) => cableOf(machine)?.sandbox !== network.id);
+  const [moveAsk, askMove] = useMoveAsk();
   const [room, measure] = useWidth(800);
   const laid = editorPicture(topo, plugged, Math.max(EDITOR.column.w + 2 * EDITOR.zone.pad, room), unfolded);
   const isOn = (kind: string, name: string) => selected?.kind === kind && selected.name === name;
@@ -836,6 +846,7 @@ function EditorPicture({ net, machines, reload, selected, onSelect }: {
 
   return (
     <div className="bb-net-editorpic" ref={measure}>
+      {moveAsk}
       <div className="bb-net-stage" style={{ width: laid.width, height: laid.height }}>
         {laid.zones.length > 1 ? laid.zones.map((zone) => (
           <div key={`zone-${zone.y}`} className="bb-net-zonebox" style={{ left: zone.x, top: zone.y, width: zone.w, height: zone.h }} />
@@ -951,7 +962,7 @@ function EditorPicture({ net, machines, reload, selected, onSelect }: {
                   <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">{t('beatbox.net.topo.plug_into', { device: column.device })}</DropdownMenuLabel>
                   {others.map((machine) => (
                     <DropdownMenuItem key={machine.id} className="gap-2.5 p-2" disabled={!off(machine)}
-                                      onSelect={() => void run(() => plug(machine, network.id, column.device))}>
+                                      onSelect={() => askMove(machine, network, null, () => void run(() => plug(machine, network.id, column.device)))}>
                       <span className="bg-accent flex size-7 shrink-0 items-center justify-center rounded-lg"><Icon name="box" size="sm" /></span>
                       <span className="flex min-w-0 flex-1 flex-col">
                         <span className="truncate text-[13.5px] font-medium">{machine.name}</span>
@@ -1465,6 +1476,7 @@ function Palette({ net, machines, reload, selected, onSelect }: {
     : selected.name;
   const targetRouter = net.routers.some((r) => r.name === target) ? target : main;
   const others = machines.filter((machine) => cableOf(machine)?.sandbox !== id);
+  const [moveAsk, askMove] = useMoveAsk();
   async function run(work: () => Promise<unknown>) {
     setBusy(true);
     setTold('');
@@ -1515,6 +1527,7 @@ function Palette({ net, machines, reload, selected, onSelect }: {
   const vlans = vlansIn(topo);
   return (
     <aside className="bb-net-palette" aria-label={t('beatbox.net.palette.add')}>
+      {moveAsk}
       <div className="bb-wf-label">{t('beatbox.net.palette.add')}</div>
       {item('router', t('beatbox.net.router.title'), t('beatbox.net.palette.router_what'), () => void run(() => add('router')))}
       {item('network', t('beatbox.net.switch.title'), t('beatbox.net.palette.switch_what'), () => void run(() => add('switch')))}
@@ -1531,7 +1544,7 @@ function Palette({ net, machines, reload, selected, onSelect }: {
           <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">{t('beatbox.net.topo.plug_into', { device: target })}</DropdownMenuLabel>
           {others.map((machine) => (
             <DropdownMenuItem key={machine.id} className="gap-2.5 p-2" disabled={!off(machine)}
-                              onSelect={() => void run(() => plug(machine, id, target))}>
+                              onSelect={() => askMove(machine, net.network!, null, () => void run(() => plug(machine, id, target)))}>
               <span className="bg-accent flex size-7 shrink-0 items-center justify-center rounded-lg"><Icon name="box" size="sm" /></span>
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-[13.5px] font-medium">{machine.name}</span>
@@ -2205,7 +2218,13 @@ export function NetworkOverview() {
   const [told, setTold] = useState('');
   paletteOrder = vlansIn(topoOf(net));
   useEffect(() => setSelected(null), [network?.id]);
-  async function remove(what: NonNullable<Selection>) {
+  const [moveAsk, askMove] = useMoveAsk();
+  function remove(what: NonNullable<Selection>) {
+    const owner = what.kind === 'machine' ? ownerOf(net, machines, what.name) : undefined;
+    if (owner && network) askMove(owner, null, network, () => void removeNow(what));
+    else void removeNow(what);
+  }
+  async function removeNow(what: NonNullable<Selection>) {
     setTold('');
     try {
       await removeSelected(net, machines, what);
@@ -2221,7 +2240,7 @@ export function NetworkOverview() {
       const at = event.target as HTMLElement | null;
       if (at && (at.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(at.tagName))) return;
       if (event.key === 'Escape') setSelected(null);
-      if (event.key === 'Delete' && selected) void remove(selected);
+      if (event.key === 'Delete' && selected) remove(selected);
     };
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
@@ -2257,8 +2276,9 @@ export function NetworkOverview() {
               </div>
             </Card>
             <aside className="bb-net-side">
+              {moveAsk}
               {selected ? <Inspector key={`${selected.kind}-${selected.name}`} net={net} machines={machines} reload={reload} selected={selected}
-                                     onSelect={setSelected} onRemove={(what) => void remove(what)} /> : null}
+                                     onSelect={setSelected} onRemove={remove} /> : null}
               <Card title={<><Icon name="pulse" size="sm" />{t('beatbox.net.lately')}</>}>
                 {outside ? <p className="bb-net-line">{t('beatbox.net.story.outside', { count: count(outside) })}</p> : null}
                 {story.noisePackets ? <p className="bb-net-line">{t(story.noise.every((heard) => !heard.allowed)

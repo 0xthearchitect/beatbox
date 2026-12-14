@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { call, on } from './bridge/client';
-import type { EnvironmentView } from './bridge/types';
+import type { EnvironmentPartView, EnvironmentView } from './bridge/types';
+import { t } from './i18n';
 
 /** Which Environment the rail and its pages are about, kept across launches. */
 const CHOSEN = 'beatbox.environment.chosen';
@@ -96,5 +97,29 @@ export function useEnvironments() {
     chosen,
     choose: rememberEnvironment,
     reload: load,
+  };
+}
+
+/** The parts on now that stand on `id`, however far down: they stop with it. */
+export function standingOn(env: EnvironmentView, id: string): EnvironmentPartView[] {
+  const down = new Set([id]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const part of env.parts) {
+      if (!down.has(part.id) && part.drivenBy.some((driver) => down.has(driver))) {
+        down.add(part.id);
+        grew = true;
+      }
+    }
+  }
+  return env.parts.filter((part) => part.id !== id && down.has(part.id) && (part.lifecycle === 'running' || part.lifecycle === 'paused'));
+}
+
+/** Says which Environments the parts among `ids` would leave, or ''. */
+export function useLeaving(): (ids: string[]) => string {
+  const { list } = useEnvironments();
+  return (ids) => {
+    const names = [...new Set((list ?? []).filter((env) => env.parts.some((part) => ids.includes(part.id))).map((env) => env.name))];
+    return names.length ? t('beatbox.environment.leaves', { names: names.join(', ') }) : '';
   };
 }

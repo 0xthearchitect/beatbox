@@ -9,6 +9,7 @@ import type { Key } from '../i18n';
 import { href, navigate, useRouteParams } from '../router';
 import { showBuilderTools } from '../builder';
 import { remember, type Kind } from '../chosen';
+import { useLeaving } from '../environments';
 import { SANDBOXES } from '../routes';
 import { useSetup } from './Setup';
 
@@ -524,6 +525,8 @@ function DeleteAsk({ first, busy, onKeep, onDelete }: {
 
 function Storage({ storage, update }: { storage: StorageView | null; update: (next: StorageView) => void }) {
   const [asking, setAsking] = useState('');
+  const leaving = useLeaving();
+  const andLeaving = (ask: string, ids: string[]) => [ask, leaving(ids)].filter(Boolean).join(' ');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   if (!storage) {
@@ -627,7 +630,7 @@ function Storage({ storage, update }: { storage: StorageView | null; update: (ne
                 </span>
               </div>
               {asking === key ? (
-                <DeleteAsk first={t('beatbox.settings.storage.delete_ask', { name: row.name, amount: bytes(row.bytes) })}
+                <DeleteAsk first={andLeaving(t('beatbox.settings.storage.delete_ask', { name: row.name, amount: bytes(row.bytes) }), [row.id])}
                            busy={busy} onKeep={() => setAsking('')}
                            onDelete={() => {
                              setAsking('');
@@ -676,8 +679,8 @@ function Storage({ storage, update }: { storage: StorageView | null; update: (ne
               </div>
               {asking === key ? (
                 <DeleteAsk first={made.length
-                  ? t(made.length === 1 ? 'beatbox.settings.storage.delete_ask_made_one' : 'beatbox.settings.storage.delete_ask_made',
-                    { name: row.name, names, amount: bytes(amount) })
+                  ? andLeaving(t(made.length === 1 ? 'beatbox.settings.storage.delete_ask_made_one' : 'beatbox.settings.storage.delete_ask_made',
+                    { name: row.name, names, amount: bytes(amount) }), made.map((each) => each.id))
                   : t('beatbox.settings.storage.delete_ask', { name: row.name, amount: bytes(row.bytes) })}
                            busy={busy} onKeep={() => setAsking('')}
                            onDelete={() => {

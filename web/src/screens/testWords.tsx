@@ -287,17 +287,21 @@ export function configChanges(was: unknown, now: unknown): ConfigChange[] {
     : { label: configLabel(key, b[key]), was: configValue(key, a[key]), now: configValue(key, b[key]) }));
 }
 
-/** What changed in the Environment since its newest run, among `tests`; asked again whenever a run ends. */
+/** What changed in the Environment since its newest run, among `tests`; asked again whenever a run ends or a part switches. */
 export function useChangedSince(env: EnvironmentView): ConfigChange[] {
   const newest = env.tests.map((test) => test.last).filter((run) => run && run.state !== 'running')
     .sort((a, b) => b!.atMs - a!.atMs)[0];
   const [now, setNow] = useState<unknown>(null);
   const testing = env.busy === 'testing';
+  // Which parts are on is part of the config: asked again as they switch.
+  const lifecycles = env.parts.map((part) => part.lifecycle).join(' ');
+  // Nothing on, nothing can run: "office switched off" would only be noise.
+  const anyOn = env.parts.some((part) => part.lifecycle === 'running' || part.lifecycle === 'paused');
   useEffect(() => {
     if (!newest || testing) return;
     let gone = false;
     void call('environment.test.config', { id: env.id }).then((view) => { if (!gone) setNow(view.values); }).catch(() => undefined);
     return () => { gone = true; };
-  }, [env.id, newest?.atMs, testing]);
-  return newest && now && !testing ? configChanges(newest.config, now) : [];
+  }, [env.id, newest?.atMs, testing, lifecycles]);
+  return newest && now && !testing && anyOn ? configChanges(newest.config, now) : [];
 }

@@ -24,6 +24,7 @@ def tied(parent):
 
 
 UPSTREAM = re.compile(r'(https?://)?[A-Za-z0-9.\-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/%-]*)?')
+INDEXES = ('index.html', 'index.nginx-debian.html')
 
 
 def main():
@@ -55,12 +56,14 @@ def main():
             return refuse('server.web_folder_missing', folder=folder)
         if any(char in folder for char in '\r\n\0$'):
             return refuse('server.nginx_bad_folder')
-        index = root / 'index.html'
-        if not index.is_file():
+        # Debian's and Ubuntu's nginx put only their own welcome page in
+        # /var/www/html: served until somebody puts an index.html there.
+        index = next((root / name for name in INDEXES if (root / name).is_file()), None)
+        if index is None:
             return refuse('server.web_index_missing', folder=folder)
         if account and not readable_as(account, index):
             return refuse('server.web_not_readable', folder=folder, user=account.pw_name)
-        site = ' root "%s";\n' % folder.replace('\\', '\\\\').replace('"', '\\"')
+        site = ' root "%s";\n index %s;\n' % (folder.replace('\\', '\\\\').replace('"', '\\"'), ' '.join(INDEXES))
     listen = ' listen %d;\n' % port
     if https_port:
         try:

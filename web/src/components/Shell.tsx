@@ -50,6 +50,14 @@ function remember(open: boolean) {
  * sections), then product pages, then builder pages. Collapses to icons via
  * the header button, its edge or Ctrl+B; on a narrow window it's a sheet.
  */
+/** The Environment's pages under its switcher; Overview also holds Add a part. */
+const ENVIRONMENT_PAGES = [
+  { key: 'overview', routes: ['environment.overview', 'environment.add'] },
+  { key: 'limits', routes: ['environment.limits'] },
+  { key: 'tests', routes: ['environment.tests'] },
+  { key: 'points', routes: ['environment.points'] },
+] as const;
+
 export function Shell({ route, children }: { route: RouteDef; children: ReactNode }) {
   const [open, setOpen] = useState(remembered);
   // Narrow window: the rail is a sheet, so the crumb's menu is how you switch.
@@ -115,50 +123,37 @@ export function Shell({ route, children }: { route: RouteDef; children: ReactNod
         <SidebarContent>
           {/* Above the sandboxes: an Environment is made of them. */}
           <SidebarGroup>
-            <SidebarGroupLabel>{t('beatbox.nav.environment')}</SidebarGroupLabel>
             <SidebarMenu>
               {open ? (
-                <SidebarMenuItem>
-                  <div className="px-2">
-                    <EnvironmentSwitcher list={environments.list} chosen={environments.chosen} choose={environments.choose} />
-                  </div>
-                  {environments.list?.length ? (
-                    <SidebarMenuSub>
-                      <SidebarMenuSubItem>
-                        <SidebarMenuSubButton asChild>
-                          <a href={href('environment/overview')} style={{ textDecoration: 'none' }}
-                             aria-current={route.id === 'environment.overview' || route.id === 'environment.add' ? 'page' : undefined}>
-                            <span>{t('beatbox.nav.overview')}</span>
-                          </a>
-                        </SidebarMenuSubButton>
-                      </SidebarMenuSubItem>
-                      <SidebarMenuSubItem>
-                        <SidebarMenuSubButton asChild>
-                          <a href={href('environment/limits')} style={{ textDecoration: 'none' }}
-                             aria-current={route.id === 'environment.limits' ? 'page' : undefined}>
-                            <span>{t('beatbox.nav.limits')}</span>
-                          </a>
-                        </SidebarMenuSubButton>
-                      </SidebarMenuSubItem>
-                      <SidebarMenuSubItem>
-                        <SidebarMenuSubButton asChild>
-                          <a href={href('environment/tests')} style={{ textDecoration: 'none' }}
-                             aria-current={route.id === 'environment.tests' ? 'page' : undefined}>
-                            <span>{t('beatbox.nav.tests')}</span>
-                          </a>
-                        </SidebarMenuSubButton>
-                      </SidebarMenuSubItem>
-                      <SidebarMenuSubItem>
-                        <SidebarMenuSubButton asChild>
-                          <a href={href('environment/points')} style={{ textDecoration: 'none' }}
-                             aria-current={route.id === 'environment.points' ? 'page' : undefined}>
-                            <span>{t('beatbox.nav.points')}</span>
-                          </a>
-                        </SidebarMenuSubButton>
-                      </SidebarMenuSubItem>
-                    </SidebarMenuSub>
-                  ) : null}
-                </SidebarMenuItem>
+                <Collapsible asChild defaultOpen className="group/collapsible">
+                  <SidebarMenuItem>
+                    {/* The same row as Host, Network and Server below it. */}
+                    <CollapsibleTrigger asChild>
+                      <SidebarMenuButton tooltip={t('beatbox.nav.environment')}>
+                        <Icon name="sandbox" size="sm" />
+                        <span>{t('beatbox.nav.environment')}</span>
+                        <ChevronRight className="ml-auto transition-transform duration-300 group-data-[state=open]/collapsible:rotate-90" />
+                      </SidebarMenuButton>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                      <SidebarMenuSub>
+                        <SidebarMenuSubItem>
+                          <EnvironmentSwitcher list={environments.list} chosen={environments.chosen} choose={environments.choose} />
+                        </SidebarMenuSubItem>
+                        {environments.list?.length ? ENVIRONMENT_PAGES.map((page) => (
+                          <SidebarMenuSubItem key={page.key}>
+                            <SidebarMenuSubButton asChild>
+                              <a href={href(`environment/${page.key}`)} style={{ textDecoration: 'none' }}
+                                 aria-current={(page.routes as readonly string[]).includes(route.id) ? 'page' : undefined}>
+                                <span>{t(`beatbox.nav.${page.key}`)}</span>
+                              </a>
+                            </SidebarMenuSubButton>
+                          </SidebarMenuSubItem>
+                        )) : null}
+                      </SidebarMenuSub>
+                    </CollapsibleContent>
+                  </SidebarMenuItem>
+                </Collapsible>
               ) : (
                 <SidebarMenuItem>
                   <SidebarMenuButton asChild tooltip={t('beatbox.nav.environment')}>

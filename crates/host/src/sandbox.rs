@@ -2031,19 +2031,20 @@ impl SandboxProvider for HostSandbox {
         }
         if let Some(status) = self.machine.as_mut().and_then(RunningMachine::exit_status) {
             if status.code() == Some(0) {
-                // QEMU leaves with 0 when the guest powers itself off:
-                // somebody chose Shut down in there. A machine at rest.
+                // QEMU leaves with 0 when the guest powers itself off. A
+                // machine at rest: shut down from in there, or because we
+                // pressed its power button, which needs no reason.
                 self.forget_channels();
                 self.forget_sockets();
                 self.machine = None;
                 let why = self
                     .halted_because
                     .take()
-                    .unwrap_or_else(|| reason!("host.guest_shut_down"));
+                    .or_else(|| (!self.asked_down).then(|| reason!("host.guest_shut_down")));
                 return Observation {
                     alive: Some(false),
                     halted: true,
-                    reason: Some(why),
+                    reason: why,
                     facts: self.resting_facts(),
                     ..Observation::default()
                 };

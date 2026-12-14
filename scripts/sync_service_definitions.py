@@ -50,7 +50,7 @@ for name, runner in [('postgresql', 'postgresql-run.sh'), ('nginx', 'nginx-run.p
 # Email: hand-written but for the inbox check it embeds.
 path = folder / 'smtp.json'
 definition = json.loads(path.read_text(encoding='utf-8'))
-definition['version'] = '3'
+definition['version'] = '4'
 definition['files'] = [
     {'path': '/var/lib/beatbox/{_id}/README.txt', 'content': "Mailpit stores this service's lab messages in mailpit.db.\n"},
     {'path': '/etc/beatbox/{_id}/inbox-check.sh', 'content': (folder / 'inbox-check.sh').read_text(encoding='utf-8')},

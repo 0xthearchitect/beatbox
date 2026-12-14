@@ -38,8 +38,9 @@ use testing::{Test, Undo};
 /// Where the Environments are kept, under BeatBox's root.
 pub const FILE: &str = "environments.json";
 
-/// Under BeatBox's root: a folder per Environment, a folder per point, and
-/// in it each network's state as `<id>.json`.
+/// Under BeatBox's root: a folder per Environment, holding its Lately
+/// (`lately.json`) and a folder per point with each network's state as
+/// `<id>.json`.
 pub const POINTS: &str = "environment-points";
 
 /// What the page is told when an Environment changes.
@@ -154,8 +155,8 @@ struct Copied {
     copy: String,
 }
 
-/// What an Environment is doing and what it remembers. Not on disk: a
-/// daemon that comes back has nothing in flight.
+/// What an Environment is doing and what it remembers. Only `lately` is on
+/// disk: a daemon that comes back has nothing in flight.
 #[derive(Default)]
 struct Live {
     busy: &'static str,
@@ -265,7 +266,20 @@ impl Conductor {
 
     fn live<T>(&self, id: &str, change: impl FnOnce(&mut Live) -> T) -> T {
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        change(live.entry(id.to_owned()).or_default())
+        change(self.entry(&mut live, id))
+    }
+
+    /// An Environment's live state, its Lately read back from disk the first
+    /// time this daemon looks.
+    fn entry<'a>(&self, live: &'a mut BTreeMap<String, Live>, id: &str) -> &'a mut Live {
+        live.entry(id.to_owned()).or_insert_with(|| Live {
+            lately: read_list(&self.lately_file(id)),
+            ..Live::default()
+        })
+    }
+
+    fn lately_file(&self, env: &str) -> PathBuf {
+        self.points_folder(env).join("lately.json")
     }
 
     fn line(&self, id: &str, why: Reason) {
@@ -278,6 +292,8 @@ impl Conductor {
                 },
             );
             live.lately.truncate(LATELY);
+            // Under the live lock, so two lines can't write over each other.
+            let _ = write_list(&self.lately_file(id), &live.lately);
         });
     }
 
@@ -326,9 +342,8 @@ impl Conductor {
 
     fn view(&self, kept: &Kept) -> EnvironmentView {
         let (gearbox, sandboxes) = self.gearbox(kept);
-        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        let empty = Live::default();
-        let live = live.get(&kept.id).unwrap_or(&empty);
+        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = &*self.entry(&mut live, &kept.id);
         let parts = gearbox
             .parts()
             .iter()

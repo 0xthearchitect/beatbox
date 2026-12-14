@@ -34,6 +34,10 @@ export function Modal({ title, icon, info, children, footer, width, onClose, dis
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      // A modal asked from inside another nests in its DOM, and the outer one
+      // registered first: leave the keys to the one on top.
+      const open = document.querySelectorAll('.bb-modal');
+      if (open[open.length - 1] !== panel.current) return;
       if (event.key === 'Escape' && dismissable) {
         event.stopPropagation();
         onClose();

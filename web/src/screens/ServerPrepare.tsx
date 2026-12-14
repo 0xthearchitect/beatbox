@@ -282,8 +282,12 @@ export function Prepare({ srv, service, manual = false, onClose, onChecked }: {
     body = no('grey', t('beatbox.srv.prep.no_system'),
       t('beatbox.srv.prep.no_system_why', { machine, system: plan.system || '?', programs: list(missing) }), close, myself);
   } else if (!missing.length) {
+    // Asked of a service that never ran (the Environment's "still needs its
+    // programs"), the next step is starting it.
+    const off = srv.services?.find((each) => each.name === service)?.state !== 'running';
     body = no('grey', t('beatbox.srv.prep.nothing'), t('beatbox.srv.prep.nothing_why', { service, machine }),
-      <Button key="ok" variant="primary" onClick={onClose}>{t('beatbox.srv.lib.close')}</Button>);
+      ...(off ? [<Button key="close" onClick={onClose}>{t('beatbox.srv.lib.close')}</Button>, <Button key="start" variant="primary" icon="play" disabled={busy} onClick={() => void putToWork()}>{t('beatbox.srv.do.start')}</Button>]
+        : [<Button key="ok" variant="primary" onClick={onClose}>{t('beatbox.srv.lib.close')}</Button>]));
   } else if (!plan.install.length) {
     body = no('grey', t('beatbox.srv.prep.yourself', { programs: list(plan.yourself) }), t('beatbox.srv.prep.yourself_why'), close, myself);
   } else if (plan.absent.length) {

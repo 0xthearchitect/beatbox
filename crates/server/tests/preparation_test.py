@@ -118,6 +118,21 @@ class Preparation(unittest.TestCase):
             self.assertEqual(refused['values']['said'], 'nginx: [emerg] unknown directive "bogus"')
             self.assertEqual(config.read_text(), active)
 
+    def test_nginx_serves_debians_welcome_page_until_there_is_an_index(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            website = root / 'html'; website.mkdir()
+            (website / 'index.nginx-debian.html').write_text('Welcome to nginx!')
+            binaries = root / 'bin'; binaries.mkdir()
+            nginx = binaries / 'nginx'
+            nginx.write_text('#!/bin/sh\nexit 0\n'); nginx.chmod(0o755)
+            config = root / 'instance/nginx.conf'
+            argv = ['python3', str(DEFINITIONS / 'nginx-run.py'), 'check', 'folder', str(website), '', '8080', '0', str(config)]
+            env = dict(os.environ, PATH=str(binaries) + ':' + os.environ['PATH'])
+            done = subprocess.run(argv, env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn(' index index.html index.nginx-debian.html;', config.read_text())
+
     def test_nginx_proxies_to_an_application_address_and_refuses_anything_else(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

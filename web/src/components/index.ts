@@ -13,6 +13,7 @@ export { PortInput, validPort } from './PortInput';
 export { Select } from './Select';
 export type { SelectOption, SelectGroup } from './Select';
 export { Modal } from './Modal';
+export { useMoveAsk } from './MoveAsk';
 export { FilePicker } from './FilePicker';
 export { RenameTitle } from './RenameTitle';
 export { Closing } from './Closing';

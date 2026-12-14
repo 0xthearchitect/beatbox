@@ -291,6 +291,8 @@ pub const STAGE: &str = r#"set -eu
 case "$1" in /var/lib/beatbox/copies/?*) ;; *) exit 2;; esac
 umask 077
 mkdir -p /var/lib/beatbox/copies
+# umask made a new /var/lib/beatbox 0700 too, and PostgreSQL must cross it.
+chmod go+x /var/lib/beatbox
 chmod 711 /var/lib/beatbox/copies
 rm -rf "$1"
 mkdir "$1""#;

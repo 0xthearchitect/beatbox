@@ -925,6 +925,28 @@ mod real_guest_tests {
         assert_eq!(s.refresh().unwrap().lifecycle, Lifecycle::Running);
     }
 
+    /// We pressed its power button (an Environment stopping does): at rest
+    /// with no reason, or it reads as a fault.
+    #[test]
+    fn a_guest_we_shut_down_is_stopped_with_no_reason() {
+        needs_qemu!();
+        let _one = one_guest_at_a_time();
+        let g = guest();
+        let s = &g.sandbox;
+        s.start().unwrap();
+        assert!(s.act("power.shut_down", data!({})).unwrap().ok);
+        s.provider(|p: &mut HostSandbox| {
+            p.monitor_mut().unwrap().quit().unwrap();
+            p.machine_mut()
+                .unwrap()
+                .wait(Duration::from_secs(10))
+                .unwrap();
+        })
+        .unwrap();
+        assert_eq!(s.refresh().unwrap().lifecycle, Lifecycle::Stopped);
+        assert!(s.state().reason.is_none());
+    }
+
     /// VirtualBox's "Save the machine state": switched off, and the next
     /// start carries on from there -- once, then boots afresh again.
     #[test]

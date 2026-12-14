@@ -171,6 +171,12 @@ fn it_starts_in_order_and_stops_the_other_way() {
             .iter()
             .all(|p| p["note"].is_null())
     );
+
+    // A daemon that comes back still says what happened.
+    drop(api);
+    let api = open(&room);
+    let back = environment(&api, id);
+    assert_eq!(back["lately"], stopped["lately"]);
 }
 
 #[test]

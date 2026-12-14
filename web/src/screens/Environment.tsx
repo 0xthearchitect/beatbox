@@ -107,7 +107,7 @@ function Overview({ env }: { env: EnvironmentView }) {
               <RenameTitle name={env.name} onRename={(name) => call('environment.rename', { id: env.id, name })} />
             </h1>
             <span className={`bb-srv-blkstate is-${busy ? 'slow' : running === count ? 'ok' : 'stopped'}`}>
-              {busy ? t(`beatbox.environment.${env.busy === 'starting' ? 'starting' : env.busy === 'saving' ? 'saving' : env.busy === 'going_back' ? 'going_back' : 'stopping'}`)
+              {busy ? t(`beatbox.environment.${env.busy === 'starting' ? 'starting' : env.busy === 'saving' ? 'saving' : env.busy === 'going_back' ? 'going_back' : env.busy === 'testing' ? 'testing' : 'stopping'}`)
                 : t('beatbox.environment.on_count', { on: running, count })}
             </span>
           </div>

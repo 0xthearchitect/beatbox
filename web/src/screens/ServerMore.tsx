@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { Button, Icon, Info, Pill, PortInput, Select, Switch } from '../components';
+import { Button, Icon, Info, Pill, PortInput, Select, Switch, useMoveAsk } from '../components';
 import { call } from '../bridge/client';
 import type { ReasonView } from '../bridge/types';
+import { useLeaving } from '../environments';
 import { fault, say, t, runtimeText } from '../i18n';
 import { navigate, useRouteParams } from '../router';
 import {
@@ -669,8 +670,10 @@ interface Own {
 
 function Settings({ srv }: { srv: Server }) {
   const server = srv.server!;
+  const leaves = useLeaving()([server.id]);
   const hosts = useOthers('host');
   const networks = useOthers('network');
+  const [moveAsk, askMove] = useMoveAsk();
   const uses = bag(server.config.uses);
   const apart = useApart(text(uses.host), text(uses.network));
   const [own, setOwn] = useState<Own | null>(null);
@@ -713,7 +716,7 @@ function Settings({ srv }: { srv: Server }) {
   }
 
   /** Move the server to another machine or network. Only while it's off. */
-  async function point(role: 'host' | 'network', target: string) {
+  function point(role: 'host' | 'network', target: string) {
     const next: Record<string, string> = {};
     for (const each of ['host', 'network'] as const) {
       const id = each === role ? target : text(uses[each]);
@@ -723,16 +726,20 @@ function Settings({ srv }: { srv: Server }) {
       setTold(t('beatbox.srv.set.need_one'));
       return;
     }
-    setBusy(true);
-    setTold('');
-    try {
-      await call('sandbox.use', { id: server.id, uses: next });
-      await srv.reload();
-      await srv.load();
-    } catch (error) {
-      setTold(fault(error));
-    }
-    setBusy(false);
+    const list = role === 'host' ? hosts : networks;
+    const named = (id: unknown) => list.find((row) => row.id === id) ?? null;
+    askMove(server, named(target), named(uses[role]), async () => {
+      setBusy(true);
+      setTold('');
+      try {
+        await call('sandbox.use', { id: server.id, uses: next });
+        await srv.reload();
+        await srv.load();
+      } catch (error) {
+        setTold(fault(error));
+      }
+      setBusy(false);
+    });
   }
 
   const place = (role: 'host' | 'network') => {
@@ -755,7 +762,8 @@ function Settings({ srv }: { srv: Server }) {
           </>
         ) : (
           <div className="bb-srv-selectrow">
-            <Select label={t(`beatbox.srv.set.${kind}`)} value={text(uses[role])} onChange={(value) => void point(role, value)}
+            <Select label={t(`beatbox.srv.set.${kind}`)} value={text(uses[role])}
+                    onChange={(value) => point(role, value)}
                     disabled={busy}
                     options={[
                       ...list.map((row) => ({ value: row.id, label: row.name, hint: runtimeText(`beatbox.plain.state.${row.lifecycle}`) })),
@@ -777,6 +785,7 @@ function Settings({ srv }: { srv: Server }) {
         <section className="bb-srv-box">
           <h2>{t('beatbox.srv.set.where')} {running ? null : <Info text={t('beatbox.srv.set.change_hint')} />}</h2>
           <div className="bb-srv-two">{place('host')}{place('network')}</div>
+          {moveAsk}
           {apart ? <p className="bb-amber" role="note" style={{ margin: 0, fontSize: 13 }}>
             {t('beatbox.srv.new.apart', {
               machine: hosts.find((row) => row.id === text(uses.host))?.name ?? '',
@@ -870,6 +879,7 @@ function Settings({ srv }: { srv: Server }) {
               <b>{t(`beatbox.srv.set.${each}`)}</b>
               {/* Only explain what gets deleted once they ask to delete it. */}
               {asking === each ? <small>{t(`beatbox.srv.set.${each}_what`)}</small> : null}
+              {asking === each && each === 'destroy' && leaves ? <small>{leaves}</small> : null}
               {asking === each ? (
                 <span className="bb-srv-row">
                   <Button size="sm" variant="danger" disabled={busy} onClick={() => void move(server.id, each)}>{t(`beatbox.srv.set.${each}_do`)}</Button>
